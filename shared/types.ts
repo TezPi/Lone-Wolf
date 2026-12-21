@@ -155,8 +155,44 @@ export type GamePhase =
   | 'dawn'
   | 'day_discuss'
   | 'day_vote'
+  | 'day_defense'
+  | 'day_verdict'
+  | 'last_words'
+  | 'execution'
+  | 'mayor_heir'
   | 'hunter_revenge'
   | 'game_over';
+
+export type DeathCause =
+  | 'night'
+  | 'lynch'
+  | 'hunter'
+  | 'curse'
+  | 'poison'
+  | 'heartbreak'
+  | 'day'
+  | 'avenger'
+  | null;
+
+export type VerdictChoice = 'guilty' | 'innocent' | null;
+
+export interface TrialState {
+  accusedId: string;
+  guiltyWeight: number;
+  innocentWeight: number;
+  totalVoterWeight: number;
+  requiredMajority: number; // Strict > 50%: Math.floor(totalVoterWeight / 2) + 1
+  stage: 'defense' | 'verdict' | 'last_words' | 'execution';
+  verdictPassed?: boolean;
+}
+
+export interface NightVictimSummary {
+  playerId: string;
+  name: string;
+  roleId: string | null;
+  faction: Faction | null;
+  cause: DeathCause;
+}
 
 export interface PlayerPublicState {
   id: string;
@@ -177,11 +213,16 @@ export interface PlayerPublicState {
   heldItem: HeldItemType;
   // Visible diegetic statuses (filtered per-viewer on server!)
   visibleStatuses: DiegeticStatusType[];
-  // Publicly revealed role (only after death unless fog-shrouded, or Mayor/Queen/Exposed)
+  // Publicly revealed role (only after death unless fog-shrouded or hideDeadRoles, or Mayor/Queen/Exposed)
   revealedRoleId: string | null;
   revealedFaction: Faction | null;
   publicBadge?: string; // e.g. 'Thị Trưởng', 'Cảnh Sát Trưởng', 'Nữ Hoàng', 'Lộ Diện'
   voteCount: number;
+  // Sleep / Death / Trial visuals (anti-cheat filtered per viewer)
+  sleeping: boolean;
+  verdictVote: VerdictChoice;
+  deathCause: DeathCause;
+  justDied: boolean;
 }
 
 export interface PlayerPrivateState {
@@ -212,6 +253,15 @@ export interface PlayerPrivateState {
   hasHealedSelfLastNight?: boolean;
   canDayAction?: boolean;
   dayActionLabel?: string;
+  // First-person eyelid & rule enforcement locks
+  eyesClosed: boolean;
+  peekSlit: boolean;
+  inputLockedReason: string | null;
+  canPublicSpeak: boolean;
+  canPublicChat: boolean;
+  canRotateCamera: boolean;
+  canEmote: boolean;
+  verdictChoice: VerdictChoice;
 }
 
 export interface ChatMessage {
@@ -242,7 +292,13 @@ export interface DiegeticEvent {
     | 'heart_link'
     | 'flute_notes'
     | 'reveal_flash'
-    | 'bear_growl';
+    | 'bear_growl'
+    | 'gallows_hang'
+    | 'night_death_slash'
+    | 'verdict_guilty'
+    | 'verdict_innocent'
+    | 'sleep_chime'
+    | 'crown_pass';
   fromPlayerId?: string;
   targetPlayerId?: string;
   color?: string;
@@ -258,6 +314,11 @@ export interface RoomSettings {
   dayDiscussDurationSec: number;
   dayVoteDurationSec: number;
   enableVoiceChat: boolean;
+  // Rule toggles matching Agrou + Real-Life Werewolf rules
+  hideDeadRoles: boolean; // Ẩn vai người chết (hardcore IRL mode)
+  twoStepLynch: boolean; // Treo cổ 2 bước: Đề cử -> Biện hộ -> Bỏ phiếu Quá bán (>50%)
+  allowLastWords: boolean; // Cho phép Di ngôn ngắn trước khi treo cổ ban ngày
+  ghostsWatchNight: boolean; // Casual: người chết mở mắt xem ban đêm; Strict: nhắm mắt
 }
 
 export interface WinnerInfo {
@@ -291,6 +352,9 @@ export interface GameStateSnapshot {
   } | null;
   winner: WinnerInfo | null;
   revengeShooterId: string | null;
+  trial: TrialState | null;
+  mayorHeirPickerId: string | null;
+  nightVictims: NightVictimSummary[];
 }
 
 export interface PresetDeck {

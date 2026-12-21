@@ -50,6 +50,11 @@ export interface AvatarRig {
   rightBrow: THREE.Mesh;
   leftEye: THREE.Mesh;
   rightEye: THREE.Mesh;
+  deadEyesGroup: THREE.Group;
+  tombstoneGroup: THREE.Group;
+  verdictBadgeGroup: THREE.Group;
+  verdictGuiltyMesh: THREE.Mesh;
+  verdictInnocentMesh: THREE.Mesh;
   leftArmPivot: THREE.Group;
   rightArmPivot: THREE.Group;
   rightHandMount: THREE.Group;
@@ -246,6 +251,22 @@ export function buildLowPolyAvatar(config: AvatarConfig, playerId: string, seate
   rightEye.add(rightPupil);
   headPivot.add(rightEye);
 
+  // Comic X-shaped Dead / Hanging Eyes (bold cozy-spooky style!)
+  const deadEyesGroup = new THREE.Group();
+  const xBarGeo = new THREE.BoxGeometry(0.15, 0.036, 0.04);
+  const xMat = new THREE.MeshBasicMaterial({ color: 0x16141a });
+  for (const side of [-1, 1]) {
+    const bar1 = new THREE.Mesh(xBarGeo, xMat);
+    bar1.position.set(side * 0.14, 0.31, 0.31);
+    bar1.rotation.z = Math.PI / 4;
+    const bar2 = new THREE.Mesh(xBarGeo, xMat);
+    bar2.position.set(side * 0.14, 0.31, 0.31);
+    bar2.rotation.z = -Math.PI / 4;
+    deadEyesGroup.add(bar1, bar2);
+  }
+  deadEyesGroup.visible = false;
+  headPivot.add(deadEyesGroup);
+
   // Expressive eyebrows
   const browGeo = new THREE.BoxGeometry(0.16, 0.045, 0.06);
   const leftBrow = new THREE.Mesh(browGeo, hairMat);
@@ -438,6 +459,62 @@ export function buildLowPolyAvatar(config: AvatarConfig, playerId: string, seate
   }
 
   // =========================================================================
+  // LOW-POLY TOMBSTONE (Rises smoothly beside stump when player dies!)
+  // =========================================================================
+  const tombstoneGroup = new THREE.Group();
+  const stoneMat = toonMat('#7a8290', { roughness: 0.92 });
+  const stoneDarkMat = toonMat('#4f5662', { roughness: 0.95 });
+  const slab = withOutline(new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.72, 0.18), stoneMat), 1.06);
+  slab.position.set(0.68, 0.36, 0.12);
+  slab.rotation.y = -0.25;
+  slab.rotation.z = -0.05;
+  tombstoneGroup.add(slab);
+
+  const arch = withOutline(new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.28, 0.18, 6), stoneMat), 1.06);
+  arch.rotation.x = Math.PI / 2;
+  arch.rotation.z = -0.05;
+  arch.position.set(0.68, 0.72, 0.12);
+  tombstoneGroup.add(arch);
+
+  const baseMound = withOutline(new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.5, 0.12, 7), stoneDarkMat), 1.05);
+  baseMound.position.set(0.68, 0.05, 0.12);
+  tombstoneGroup.add(baseMound);
+
+  const crossMat = new THREE.MeshBasicMaterial({ color: 0x262933 });
+  const crossV = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.34, 0.04), crossMat);
+  crossV.position.set(0.65, 0.45, 0.22);
+  crossV.rotation.y = -0.25;
+  const crossH = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.07, 0.04), crossMat);
+  crossH.position.set(0.65, 0.53, 0.22);
+  crossH.rotation.y = -0.25;
+  tombstoneGroup.add(crossV, crossH);
+
+  tombstoneGroup.position.y = -0.9;
+  tombstoneGroup.visible = false;
+  root.add(tombstoneGroup);
+
+  // =========================================================================
+  // DIEGETIC 3D VERDICT TOKEN (Red Guilty vs Green Innocent during Step 2!)
+  // =========================================================================
+  const verdictBadgeGroup = new THREE.Group();
+  verdictBadgeGroup.position.set(0.48, 1.88, 0.42);
+  const verdictGuiltyMesh = new THREE.Mesh(
+    new THREE.ConeGeometry(0.16, 0.32, 4),
+    new THREE.MeshBasicMaterial({ color: 0xff4d54 })
+  );
+  verdictGuiltyMesh.rotation.x = Math.PI;
+  verdictGuiltyMesh.visible = false;
+
+  const verdictInnocentMesh = new THREE.Mesh(
+    new THREE.ConeGeometry(0.16, 0.32, 4),
+    new THREE.MeshBasicMaterial({ color: 0x38d975 })
+  );
+  verdictInnocentMesh.visible = false;
+
+  verdictBadgeGroup.add(verdictGuiltyMesh, verdictInnocentMesh);
+  root.add(verdictBadgeGroup);
+
+  // =========================================================================
   // DIEGETIC STATUS CONTAINER + INTERACTIVE HITBOX + HOVER RING
   // =========================================================================
   const statusGroup = new THREE.Group();
@@ -473,6 +550,11 @@ export function buildLowPolyAvatar(config: AvatarConfig, playerId: string, seate
     rightBrow,
     leftEye,
     rightEye,
+    deadEyesGroup,
+    tombstoneGroup,
+    verdictBadgeGroup,
+    verdictGuiltyMesh,
+    verdictInnocentMesh,
     leftArmPivot: leftArm.pivot,
     rightArmPivot: rightArm.pivot,
     rightHandMount: rightArm.mount,
@@ -674,6 +756,11 @@ export function animateAvatarRig(
   elapsed: number,
   state: {
     alive: boolean;
+    sleeping: boolean;
+    isHanging: boolean;
+    hangProgress: number;
+    isOnStand: boolean;
+    verdictVote: 'guilty' | 'innocent' | null;
     lookYaw: number;
     lookPitch: number;
     speaking: boolean;
@@ -686,71 +773,152 @@ export function animateAvatarRig(
 ) {
   const t = elapsed + rig.phaseOffset;
 
-  // Alive vs Ghostly Spirit opacity & posture
-  const targetOpacity = state.alive ? 1 : 0.34;
+  // Alive vs Ghostly Spirit vs Hanging opacity & tint
+  const isGhost = !state.alive;
+  const targetOpacity = isGhost ? 0.36 : state.isHanging && state.hangProgress > 0.72 ? 0.62 : 1;
   for (const m of rig.ghostMaterials) {
-    const shouldTrans = !state.alive;
+    const shouldTrans = isGhost || (state.isHanging && state.hangProgress > 0.72);
     if (m.transparent !== shouldTrans) {
       m.transparent = shouldTrans;
       m.needsUpdate = true;
     }
     m.opacity += (targetOpacity - m.opacity) * Math.min(1, dt * 6);
-    if (!state.alive) {
+    if (isGhost) {
       m.emissive.setHex(0x1f4e6e);
       m.emissiveIntensity = 0.45;
+    } else if (state.isHanging && state.hangProgress > 0.45) {
+      m.emissive.setHex(0x7a1216);
+      m.emissiveIntensity = 0.28 + Math.sin(elapsed * 18) * 0.14;
     } else {
       m.emissive.setHex(0x000000);
       m.emissiveIntensity = 0;
     }
   }
 
-  // Idle cozy breathing / Ghost float
-  if (!state.alive) {
-    rig.bodyGroup.position.y = 0.22 + Math.sin(t * 2.1) * 0.08;
-    rig.bodyGroup.rotation.x = 0.08;
+  // Rising Low-Poly Tombstone beside stump when dead!
+  if (isGhost) {
+    rig.tombstoneGroup.visible = true;
+    rig.tombstoneGroup.position.y += (0 - rig.tombstoneGroup.position.y) * Math.min(1, dt * 5);
   } else {
-    const speakLean = state.speaking ? 0.07 : 0;
-    rig.bodyGroup.position.y = Math.sin(t * 1.9) * 0.025;
-    rig.bodyGroup.rotation.x += (speakLean - rig.bodyGroup.rotation.x) * Math.min(1, dt * 8);
+    rig.tombstoneGroup.position.y = -0.9;
+    rig.tombstoneGroup.visible = false;
   }
 
-  // Smooth Head Tracking (Look Direction around the campfire!)
+  // Body Posture: Gallows Hanging > Ghost Float > Night Sleeping > Normal Seated
+  if (state.isHanging) {
+    const lift = THREE.MathUtils.smoothstep(state.hangProgress, 0.08, 0.58);
+    const swayAmp = state.hangProgress > 0.45 ? 0.11 : 0.04;
+    rig.bodyGroup.position.y = THREE.MathUtils.lerp(0.05, 1.05, lift) + Math.sin(elapsed * 5.2) * 0.025;
+    rig.bodyGroup.rotation.z = Math.sin(elapsed * 4.2) * swayAmp;
+    rig.bodyGroup.rotation.x = 0.12;
+  } else if (isGhost) {
+    rig.bodyGroup.position.y = 0.26 + Math.sin(t * 2.1) * 0.08;
+    rig.bodyGroup.rotation.x = 0.08;
+    rig.bodyGroup.rotation.z += (0 - rig.bodyGroup.rotation.z) * Math.min(1, dt * 8);
+  } else if (state.sleeping) {
+    rig.bodyGroup.position.y = Math.sin(t * 1.1) * 0.014;
+    rig.bodyGroup.rotation.x += (0.12 - rig.bodyGroup.rotation.x) * Math.min(1, dt * 6);
+    rig.bodyGroup.rotation.z += (0 - rig.bodyGroup.rotation.z) * Math.min(1, dt * 8);
+  } else {
+    const speakLean = state.speaking || state.isOnStand ? 0.09 : 0;
+    rig.bodyGroup.position.y = Math.sin(t * 1.9) * 0.025;
+    rig.bodyGroup.rotation.x += (speakLean - rig.bodyGroup.rotation.x) * Math.min(1, dt * 8);
+    rig.bodyGroup.rotation.z += (0 - rig.bodyGroup.rotation.z) * Math.min(1, dt * 8);
+  }
+
+  // Head Tracking / Night Sleep Bow / Gallows Limp Tilt
   let targetYaw = THREE.MathUtils.clamp(state.lookYaw, -1.35, 1.35);
-  let targetPitch = THREE.MathUtils.clamp(state.lookPitch, -0.45, 0.45);
-  if (state.emote === 'nod') targetPitch += Math.sin(elapsed * 11) * 0.26;
-  if (state.emote === 'shake') targetYaw += Math.sin(elapsed * 12) * 0.34;
+  let targetPitch = -THREE.MathUtils.clamp(state.lookPitch, -0.45, 0.45);
+  let targetRoll = 0;
+
+  if (state.isHanging) {
+    targetYaw = Math.sin(elapsed * 3.1) * 0.18;
+    targetPitch = state.hangProgress > 0.48 ? 0.36 : -0.14;
+    targetRoll = state.hangProgress > 0.48 ? 0.34 : 0;
+  } else if (state.sleeping && state.alive) {
+    targetYaw = 0;
+    targetPitch = 0.46; // Bowed head sleeping discipline!
+  } else {
+    if (state.emote === 'nod') targetPitch -= Math.sin(elapsed * 11) * 0.26;
+    if (state.emote === 'shake') targetYaw += Math.sin(elapsed * 12) * 0.34;
+  }
+
   rig.headPivot.rotation.y += (targetYaw - rig.headPivot.rotation.y) * Math.min(1, dt * 10);
-  rig.headPivot.rotation.x += (-targetPitch - rig.headPivot.rotation.x) * Math.min(1, dt * 10);
+  rig.headPivot.rotation.x += (targetPitch - rig.headPivot.rotation.x) * Math.min(1, dt * 9);
+  rig.headPivot.rotation.z += (targetRoll - rig.headPivot.rotation.z) * Math.min(1, dt * 8);
 
-  // Eye Blinking
-  rig.blinkTimer -= dt;
-  if (rig.blinkTimer <= 0) rig.blinkTimer = 2.2 + Math.random() * 3.5;
-  const blinkScale = rig.blinkTimer < 0.12 ? 0.15 : 1;
-  rig.leftEye.scale.y = blinkScale;
-  rig.rightEye.scale.y = blinkScale;
+  // Eyes: Dead X-Eyes vs Tightly Closed Sleeping Eyelids vs Natural Blink!
+  const showDeadX = isGhost || (state.isHanging && state.hangProgress > 0.45);
+  rig.deadEyesGroup.visible = showDeadX;
+  rig.leftEye.visible = !showDeadX;
+  rig.rightEye.visible = !showDeadX;
 
-  // Eyebrows react to pointing / suspicious / gasp
-  const browTilt = state.pointingTargetPos || state.emote === 'suspicious' ? 0.24 : state.emote === 'gasp' ? -0.18 : 0;
+  if (!showDeadX) {
+    if (state.sleeping) {
+      rig.leftEye.scale.y += (0.07 - rig.leftEye.scale.y) * Math.min(1, dt * 14);
+      rig.rightEye.scale.y += (0.07 - rig.rightEye.scale.y) * Math.min(1, dt * 14);
+    } else {
+      rig.blinkTimer -= dt;
+      if (rig.blinkTimer <= 0) rig.blinkTimer = 2.2 + Math.random() * 3.5;
+      const blinkScale = rig.blinkTimer < 0.12 ? 0.12 : 1;
+      rig.leftEye.scale.y += (blinkScale - rig.leftEye.scale.y) * Math.min(1, dt * 20);
+      rig.rightEye.scale.y += (blinkScale - rig.rightEye.scale.y) * Math.min(1, dt * 20);
+    }
+  }
+
+  // Eyebrows react to pointing / suspicious / gasp / sleeping
+  const browTilt = state.sleeping
+    ? -0.06
+    : state.pointingTargetPos || state.emote === 'suspicious'
+      ? 0.24
+      : state.emote === 'gasp' || state.isHanging
+        ? -0.22
+        : 0;
   rig.leftBrow.rotation.z += (-browTilt - rig.leftBrow.rotation.z) * Math.min(1, dt * 10);
   rig.rightBrow.rotation.z += (browTilt - rig.rightBrow.rotation.z) * Math.min(1, dt * 10);
 
-  // Voice / Speech Mouth Animation!
-  const mouthOpen = state.speaking
-    ? 0.9 + Math.abs(Math.sin(elapsed * 18 + rig.phaseOffset)) * (1.8 + state.speechLevel * 2.2)
-    : state.emote === 'gasp' || state.emote === 'laugh'
-      ? 2.2
-      : 0.7;
+  // Mouth Animation
+  const mouthOpen = state.isHanging
+    ? 2.4
+    : state.sleeping
+      ? 0.45
+      : state.speaking
+        ? 0.9 + Math.abs(Math.sin(elapsed * 18 + rig.phaseOffset)) * (1.8 + state.speechLevel * 2.2)
+        : state.emote === 'gasp' || state.emote === 'laugh'
+          ? 2.2
+          : 0.7;
   rig.mouthMesh.scale.y += (mouthOpen - rig.mouthMesh.scale.y) * Math.min(1, dt * 18);
 
-  // Right Arm: Pointing directly at accused player in 3D space OR Emote OR Cozy Rest!
+  // 3D Verdict Token above voter's hand
+  rig.verdictGuiltyMesh.visible = state.alive && state.verdictVote === 'guilty';
+  rig.verdictInnocentMesh.visible = state.alive && state.verdictVote === 'innocent';
+  if (rig.verdictGuiltyMesh.visible || rig.verdictInnocentMesh.visible) {
+    rig.verdictBadgeGroup.position.y = 1.9 + Math.sin(elapsed * 5) * 0.08;
+    rig.verdictBadgeGroup.rotation.y = elapsed * 2.2;
+  }
+
+  // Arms: Hanging Limp > Sleeping Hands on Lap > Verdict > Pointing > Emotes > Rest
   let rRotX = -0.62;
   let rRotY = 0;
   let rRotZ = -0.18;
   let lRotX = -0.62;
   let lRotZ = 0.18;
 
-  if (state.alive && state.pointingTargetPos) {
-    // Compute local direction from avatar shoulder to target player
+  if (state.isHanging) {
+    const limp = state.hangProgress > 0.48;
+    rRotX = limp ? 0.12 : -2.1;
+    rRotZ = limp ? -0.12 : -0.35;
+    lRotX = limp ? 0.12 : -2.1;
+    lRotZ = limp ? 0.12 : 0.35;
+  } else if (state.alive && state.sleeping) {
+    rRotX = -0.46;
+    rRotZ = -0.05;
+    lRotX = -0.46;
+    lRotZ = 0.05;
+  } else if (state.alive && state.verdictVote) {
+    rRotX = state.verdictVote === 'guilty' ? -1.45 : -2.15;
+    rRotZ = state.verdictVote === 'guilty' ? 0.08 : -0.15;
+  } else if (state.alive && state.pointingTargetPos) {
     const localTarget = rig.root.worldToLocal(state.pointingTargetPos.clone());
     const dx = localTarget.x - 0.42;
     const dz = localTarget.z;
@@ -776,8 +944,7 @@ export function animateAvatarRig(
     rRotZ = 0.22;
     lRotX = -1.85;
     lRotZ = -0.22;
-  } else if (state.alive && state.speaking) {
-    // Expressive hand gestures while talking!
+  } else if (state.alive && (state.speaking || state.isOnStand)) {
     rRotX = -0.95 + Math.sin(elapsed * 6.5) * 0.18;
     lRotX = -0.85 + Math.cos(elapsed * 5.8) * 0.15;
   }
@@ -790,10 +957,10 @@ export function animateAvatarRig(
 
   // Hover & Selection Ring on Ground
   const ringMat = rig.hoverRing.material as THREE.MeshBasicMaterial;
-  const targetRingOp = state.isSelected ? 0.92 : state.isHovered ? 0.65 : 0;
+  const targetRingOp = state.isOnStand ? 0.95 : state.isSelected ? 0.92 : state.isHovered ? 0.65 : 0;
   ringMat.opacity += (targetRingOp - ringMat.opacity) * Math.min(1, dt * 12);
-  ringMat.color.setHex(state.isSelected ? 0xff5a5f : 0xf5c542);
-  rig.hoverRing.rotation.z = elapsed * 0.7;
+  ringMat.color.setHex(state.isHanging ? 0xd9383a : state.isOnStand ? 0xf5c542 : state.isSelected ? 0xff5a5f : 0xf5c542);
+  rig.hoverRing.rotation.z = elapsed * (state.isOnStand ? 1.8 : 0.7);
 
   // Animate diegetic status effects
   if (rig.candleFlame) {

@@ -27,6 +27,20 @@
     <!-- 3D-Projected Diegetic World Layer (Nameplates, Speech Bubbles, Vote Callouts) -->
     <div id="diegetic-world-layer"></div>
 
+    <!-- First-Person Animated Eyelids Overlay (Night Sleep / Cô Bé Peek Slit!) -->
+    <div id="eyelid-overlay" aria-hidden="true">
+      <div class="eyelid-lid eyelid-top"></div>
+      <div class="eyelid-lid eyelid-bottom"></div>
+      <div id="eyelid-caption" class="eyelid-caption">
+        <div class="eyelid-moon">😴</div>
+        <strong id="eyelid-caption-title">ĐANG NHẮM MẮT NGỦ SAY...</strong>
+        <small id="eyelid-caption-sub">Đặt tay cố định, giữ im lặng và chờ bình minh lên</small>
+      </div>
+    </div>
+
+    <!-- Subtle Diegetic Screen Edge Vignette (Ghost / Frozen / Execution / Dawn Slash) -->
+    <div id="status-vignette" aria-hidden="true"></div>
+
     <!-- Center Subtle Crosshair / Aim Reticle (only during active match) -->
     <div id="fp-reticle" class="hidden">
       <div class="reticle-dot"></div>
@@ -75,9 +89,12 @@
               🧥 Tủ Đồ Nhân Vật 3D
             </button>
             <button id="btn-open-codex-title" class="comic-btn btn-paper">
-              🃏 Thư Viện 118 Lá Bài (Codex)
+              🃏 Thư Viện 118 Lá Bài
             </button>
           </div>
+          <button id="btn-open-rules-title" class="comic-btn btn-sm btn-paper full-width">
+            📜 Luật Chơi, Treo Cổ 2 Bước &amp; Fair Play
+          </button>
         </div>
 
         <div class="map-preview-strip">
@@ -97,6 +114,7 @@
             <button id="btn-copy-code" class="comic-btn btn-sm btn-paper">📋 Chép Mã</button>
           </div>
           <div class="lobby-header-actions">
+            <button id="btn-lobby-rules" class="comic-btn btn-sm btn-paper">📜 Luật Chơi</button>
             <button id="btn-lobby-wardrobe" class="comic-btn btn-sm btn-paper">🧥 Tùy Biến Nhân Vật</button>
             <button id="btn-lobby-codex" class="comic-btn btn-sm btn-paper">🃏 Codex 118 Lá Bài</button>
             <button id="btn-leave-room" class="comic-btn btn-sm btn-wolf">Rời Phòng</button>
@@ -116,7 +134,7 @@
             <div id="lobby-player-list" class="lobby-player-list"></div>
           </div>
 
-          <!-- Right: Map & 118-Card Deck Configuration -->
+          <!-- Right: Map, Rules & 118-Card Deck Configuration -->
           <div class="comic-panel lobby-config-panel">
             <div class="panel-head">
               <h2>Thiết Lập Ván Đấu</h2>
@@ -129,18 +147,40 @@
                 <button class="map-option-card active" data-map="pine_forest">
                   <span class="map-icon">🌲</span>
                   <strong>Rừng Thông</strong>
-                  <small>Lều trại & đom đóm</small>
+                  <small>Lều trại &amp; đom đóm</small>
                 </button>
                 <button class="map-option-card" data-map="medieval_village">
                   <span class="map-icon">🏘️</span>
                   <strong>Làng Trung Cổ</strong>
-                  <small>Mái ngói & đèn phố</small>
+                  <small>Mái ngói &amp; đèn phố</small>
                 </button>
                 <button class="map-option-card" data-map="mystic_cave">
                   <span class="map-icon">🪨</span>
                   <strong>Hang Động</strong>
-                  <small>Thạch nhũ & pha lê</small>
+                  <small>Thạch nhũ &amp; pha lê</small>
                 </button>
+              </div>
+            </div>
+
+            <div class="config-section">
+              <label class="config-label">Luật Ván Đấu (Agrou + Ma Sói Đời Thực)</label>
+              <div class="rule-toggles-grid" id="lobby-rule-toggles">
+                <label class="rule-toggle-chip">
+                  <input type="checkbox" id="toggle-two-step-lynch" checked />
+                  <span>⚖️ Treo cổ 2 bước (&gt;50% Quá Bán)</span>
+                </label>
+                <label class="rule-toggle-chip">
+                  <input type="checkbox" id="toggle-last-words" checked />
+                  <span>🗣️ Di ngôn trước khi treo cổ</span>
+                </label>
+                <label class="rule-toggle-chip">
+                  <input type="checkbox" id="toggle-hide-dead-roles" />
+                  <span>👁️ Ẩn vai người chết (Hardcore)</span>
+                </label>
+                <label class="rule-toggle-chip">
+                  <input type="checkbox" id="toggle-ghosts-watch-night" checked />
+                  <span>👻 Linh hồn mở mắt ban đêm</span>
+                </label>
               </div>
             </div>
 
@@ -180,8 +220,11 @@
           <span id="hud-timer-sec" class="hud-timer-sec">28s</span>
         </div>
 
+        <div id="hud-lock-banner" class="hud-lock-banner hidden"></div>
+
         <div class="hud-top-controls">
           <button id="btn-hud-skip" class="comic-btn btn-xs btn-paper hidden" title="Chủ phòng chuyển giai đoạn ngay">⏭ Qua Lượt</button>
+          <button id="btn-hud-rules" class="comic-btn btn-xs btn-paper" title="Xem nhanh Luật Chơi &amp; Fair Play">📜 Luật</button>
           <button id="btn-hud-codex" class="comic-btn btn-xs btn-paper" title="Mở Codex 118 lá bài (B)">🃏 Codex</button>
           <button id="btn-hud-sound" class="comic-btn btn-xs btn-paper" title="Bật/Tắt âm thanh">🔊</button>
           <button id="btn-hud-leave" class="comic-btn btn-xs btn-wolf" title="Về Sảnh">↩</button>
@@ -191,7 +234,27 @@
       <!-- Secret Intel / Role Notes Floating Toast (top-left, compact, auto-clean) -->
       <div id="hud-intel-stack" class="hud-intel-stack"></div>
 
-      <!-- Compact Night / Day Action Strip (only visible when player can act!) -->
+      <!-- 2-Step Trial / Defense / Majority Verdict / Last Words / Execution HUD Strip -->
+      <div id="hud-verdict-strip" class="hud-verdict-strip hidden">
+        <div class="verdict-head">
+          <span id="verdict-stage-pill" class="faction-pill faction-werewolf">⚖️ XÉT XỬ</span>
+          <strong id="verdict-title" class="verdict-title"></strong>
+        </div>
+        <p id="verdict-subtitle" class="verdict-subtitle"></p>
+        <div id="verdict-meter-wrap" class="verdict-meter-wrap hidden">
+          <div class="verdict-meter-track">
+            <div id="verdict-meter-guilty" class="verdict-meter-guilty"></div>
+          </div>
+          <div id="verdict-meter-label" class="verdict-meter-label"></div>
+        </div>
+        <div id="verdict-actions" class="verdict-actions">
+          <button id="btn-verdict-guilty" class="comic-btn btn-sm btn-wolf hidden">👎 TREO CỔ</button>
+          <button id="btn-verdict-innocent" class="comic-btn btn-sm btn-villager hidden">👍 THA BỔNG</button>
+          <button id="btn-finish-defense" class="comic-btn btn-sm btn-ember hidden">⏭️ Xong Lời Biện Hộ</button>
+        </div>
+      </div>
+
+      <!-- Compact Night / Hunter / Mayor Heir Action Strip (only visible when player can act!) -->
       <div id="hud-action-strip" class="hud-action-strip hidden">
         <div class="action-strip-head">
           <span id="action-strip-role-badge" class="faction-pill"></span>
@@ -237,7 +300,7 @@
         <button id="btn-emote-toggle" class="comic-btn btn-sm btn-paper" title="Biểu cảm 3D (E)">
           😄 Biểu Cảm
         </button>
-        <button id="btn-chat-toggle" class="comic-btn btn-sm btn-paper" title="Mở nhật ký lửa trại & chat (T)">
+        <button id="btn-chat-toggle" class="comic-btn btn-sm btn-paper" title="Mở nhật ký lửa trại &amp; chat (T)">
           💬 Nhật Ký <span id="chat-unread-badge" class="unread-badge hidden">0</span>
         </button>
       </div>
@@ -283,6 +346,56 @@
         <div class="gameover-actions">
           <button id="btn-play-again" class="comic-btn btn-ember btn-lg">🔥 Chơi Ván Mới</button>
           <button id="btn-gameover-codex" class="comic-btn btn-paper">🃏 Xem Codex 118 Lá</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- RULES & FAIR PLAY MODAL (Aligned with Agrou + Real-Life Werewolf Rules) -->
+    <div id="rules-modal" class="modal-backdrop hidden">
+      <div class="comic-modal rules-box">
+        <div class="modal-head">
+          <h2>📜 Luật Chơi Chuẩn &amp; 4 Quy Tắc Fair Play</h2>
+          <button id="btn-rules-close" class="icon-close">✕</button>
+        </div>
+        <div class="rules-scroll">
+          <div class="rules-card">
+            <h3>⚖️ Quy Trình Treo Cổ 2 Bước &amp; Luật Quá Bán (&gt;50%)</h3>
+            <ul>
+              <li><strong>Bước 1 — Đề cử:</strong> Nhấp chỉ tay vào kẻ tình nghi. Người nhận nhiều phiếu nhất sẽ bị đưa lên đài biện hộ (hòa phiếu không lên đài, trừ khi có Kẻ Tội Đồ).</li>
+              <li><strong>Bước 2 — Biện hộ &amp; Chốt án:</strong> Ánh đèn chiếu vào bị cáo để biện hộ. Sau đó cả làng biểu quyết <strong>👎 Treo Cổ</strong> hay <strong>👍 Tha Bổng</strong>.</li>
+              <li><strong>Luật Quá Bán:</strong> Phải đạt <strong>&gt; 50% tổng sức nặng phiếu</strong> người sống mới treo cổ. Hòa hoặc ≤ 50% sẽ <strong>Tha Bổng</strong>!</li>
+              <li><strong>Di ngôn:</strong> Bị treo cổ ban ngày có 14 giây Di ngôn trước khi lên giá treo cổ 3D. Chết trong đêm không có di ngôn.</li>
+            </ul>
+          </div>
+
+          <div class="rules-card">
+            <h3>😴 Kỷ Luật Ban Đêm &amp; Trạng Thái Khóa</h3>
+            <ul>
+              <li><strong>Nhắm mắt ngủ say:</strong> Ban đêm mí mắt tự động khép kín, đầu cúi xuống và mic/chat công khai tự động khóa để không làm lộ ai đang thức.</li>
+              <li><strong>Bầy Sói:</strong> Chỉ các Ma Sói cùng bầy thấy nhau thức và trò chuyện trong kênh <strong>🐺 Bầy Sói</strong>.</li>
+              <li><strong>Cặp Đôi (Cupid):</strong> Chỉ thấy biểu tượng trái tim ♥ gắn kết, không tự lộ vai trò và không có chat đêm riêng.</li>
+              <li><strong>Đóng băng / Giam giữ:</strong> Bị Sói Tuyết đóng băng hoặc Quản Ngục giam sẽ bị khóa cứng mic, chat, xoay góc nhìn và quyền bỏ phiếu.</li>
+            </ul>
+          </div>
+
+          <div class="rules-card">
+            <h3>👻 Luật Giao Tiếp Người Chết &amp; Tiết Lộ Vai Trò</h3>
+            <ul>
+              <li><strong>Tự khóa ngay khi chết:</strong> Mic và Chat làng bị khóa cứng; người chết giữ <em>Poker Face</em> (không thả biểu cảm, không chỉ tay) và chỉ trò chuyện trong kênh <strong>🕯️ Linh Hồn</strong>.</li>
+              <li><strong>3 ngoại lệ duy nhất:</strong> Thị Trưởng/Cảnh Sát Trưởng chọn người kế vị (không giải thích lý do), Thợ Săn bắn phát súng cuối, và Thầy Đồng trò chuyện với linh hồn ban đêm.</li>
+              <li><strong>Không có nút lật bài chứng minh:</strong> Người sống được phép tự do khai vai thật hoặc khai gian (fake claim) bằng lời nói. Chủ phòng có thể bật <strong>Ẩn vai người chết</strong> (Hardcore).</li>
+            </ul>
+          </div>
+
+          <div class="rules-card rules-card-fairplay">
+            <h3>🤝 4 Quy Tắc Fair Play Bất Thành Văn</h3>
+            <ul>
+              <li><strong>1. Không Ghosting:</strong> Đã chết thì tuyệt đối không nhắn tin riêng, gọi ngoài hay ra hiệu cho người còn sống.</li>
+              <li><strong>2. Không Metagaming:</strong> Không thề độc đời thực, không đem chuyện ngoài game vào ép tin, không đọc từng chữ trong bảng Codex để chứng minh vai.</li>
+              <li><strong>3. Không Gamethrowing:</strong> Không cố tình phá game hoặc tự khai sạch tên đồng đội phe Sói chỉ vì bực tức.</li>
+              <li><strong>4. Không gian lận âm thanh:</strong> Không lắng nghe tiếng click chuột/thở mạnh ngoài game (Discord) để đoán ai đang mở mắt ban đêm.</li>
+            </ul>
+          </div>
         </div>
       </div>
     </div>

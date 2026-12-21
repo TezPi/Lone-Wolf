@@ -1,6 +1,7 @@
 import {
   AvatarConfig,
   ChatMessage,
+  DeathCause,
   DiegeticEvent,
   DiegeticStatusType,
   EmoteType,
@@ -8,11 +9,14 @@ import {
   GamePhase,
   GameStateSnapshot,
   HeldItemType,
+  NightVictimSummary,
   PlayerPrivateState,
   PlayerPublicState,
   RoleDefinition,
   RoleSubMode,
   RoomSettings,
+  TrialState,
+  VerdictChoice,
   WinnerInfo,
 } from '../../shared/types.js';
 import { getRole, PRESET_DECKS, ROLES } from '../../shared/roles.js';
@@ -50,6 +54,7 @@ export interface InternalPlayer {
   revealedRoleId: string | null;
   revealedFaction: Faction | null;
   publicBadge?: string;
+  inheritedVoteWeight: number;
 
   // Game mechanics flags
   extraWolfLives: number;
@@ -94,10 +99,13 @@ export interface InternalPlayer {
   usedAbilities: Set<string>;
   secretNotes: string[];
 
-  // Current round actions
+  // Current round actions & death metadata
   nightSubmission: NightSubmission | null;
   dayVoteTarget: string | null;
+  verdictVote: VerdictChoice;
   hasUsedDayActionToday: boolean;
+  deathCause: DeathCause;
+  justDied: boolean;
 }
 
 export interface EngineCallbacks {
@@ -123,6 +131,9 @@ export class WerewolfEngine {
   public winner: WinnerInfo | null = null;
   public announcement: GameStateSnapshot['announcement'] = null;
   public revengeShooterId: string | null = null;
+  public trial: TrialState | null = null;
+  public mayorHeirPickerId: string | null = null;
+  public nightVictims: NightVictimSummary[] = [];
 
   // Match-level flags
   public villagePowersLost = false;
@@ -136,6 +147,13 @@ export class WerewolfEngine {
   public lynchCancelledToday = false;
   public nightDiedThisRound: string[] = [];
   public anyDeathOccurred = false;
+
+  // Chained death-interrupt queues (Hunter revenge & Mayor heir succession)
+  private pendingMayorHeirs: { playerId: string; badge: string }[] = [];
+  private pendingHunters: string[] = [];
+  private pendingDawnDead: InternalPlayer[] = [];
+  private afterInterruptStep: 'dawn' | 'day_discuss' | 'end_of_day' = 'end_of_day';
+  private activeMayorHeirBadge = 'Thị Trưởng';
 
   private phaseTimer: ReturnType<typeof setTimeout> | null = null;
   private callbacks: EngineCallbacks;
@@ -152,6 +170,10 @@ export class WerewolfEngine {
       dayDiscussDurationSec: 45,
       dayVoteDurationSec: 25,
       enableVoiceChat: true,
+      hideDeadRoles: false,
+      twoStepLynch: true,
+      allowLastWords: true,
+      ghostsWatchNight: true,
     };
   }
 
@@ -198,6 +220,7 @@ export class WerewolfEngine {
       faction: 'villager',
       revealedRoleId: null,
       revealedFaction: null,
+      inheritedVoteWeight: 0,
       extraWolfLives: 0,
       firstAttackShield: false,
       firstLynchShield: false,
@@ -239,7 +262,10 @@ export class WerewolfEngine {
       secretNotes: [],
       nightSubmission: null,
       dayVoteTarget: null,
+      verdictVote: null,
       hasUsedDayActionToday: false,
+      deathCause: null,
+      justDied: false,
     };
 
     this.players.push(p);
@@ -386,6 +412,12 @@ export class WerewolfEngine {
     this.secondLynchPending = false;
     this.lynchCancelledToday = false;
     this.revengeShooterId = null;
+    this.trial = null;
+    this.mayorHeirPickerId = null;
+    this.nightVictims = [];
+    this.pendingMayorHeirs = [];
+    this.pendingHunters = [];
+    this.pendingDawnDead = [];
     this.anyDeathOccurred = false;
     this.chat = [];
 
@@ -402,6 +434,7 @@ export class WerewolfEngine {
       p.revealedRoleId = null;
       p.revealedFaction = null;
       p.publicBadge = undefined;
+      p.inheritedVoteWeight = 0;
       p.extraWolfLives = rId === 'elder' ? 1 : 0;
       p.firstAttackShield = rId === 'knight' || rId === 'queen' || rId === 'giant_wolf';
       p.firstLynchShield = rId === 'giant_wolf';
@@ -443,7 +476,10 @@ export class WerewolfEngine {
       p.secretNotes = [];
       p.nightSubmission = null;
       p.dayVoteTarget = null;
+      p.verdictVote = null;
       p.hasUsedDayActionToday = false;
+      p.deathCause = null;
+      p.justDied = false;
 
       if (rId === 'mayor') p.publicBadge = 'Thị Trưởng';
       if (rId === 'sheriff') p.publicBadge = 'Cảnh Sát Trưởng';
@@ -502,6 +538,12 @@ export class WerewolfEngine {
     this.winner = null;
     this.announcement = null;
     this.revengeShooterId = null;
+    this.trial = null;
+    this.mayorHeirPickerId = null;
+    this.nightVictims = [];
+    this.pendingMayorHeirs = [];
+    this.pendingHunters = [];
+    this.pendingDawnDead = [];
     this.stormActiveTonight = false;
     this.fogActiveTonight = false;
     this.bloodMoon = false;
@@ -512,7 +554,11 @@ export class WerewolfEngine {
       p.revealedRoleId = null;
       p.revealedFaction = null;
       p.publicBadge = undefined;
+      p.inheritedVoteWeight = 0;
       p.dayVoteTarget = null;
+      p.verdictVote = null;
+      p.deathCause = null;
+      p.justDied = false;
     }
     this.callbacks.onStateChanged();
   }
@@ -568,6 +614,21 @@ export class WerewolfEngine {
       case 'day_vote':
         this.resolveDayVotePhase();
         break;
+      case 'day_defense':
+        this.startDayVerdictPhase();
+        break;
+      case 'day_verdict':
+        this.resolveDayVerdictPhase();
+        break;
+      case 'last_words':
+        this.startExecutionPhase();
+        break;
+      case 'execution':
+        this.finishExecutionPhase();
+        break;
+      case 'mayor_heir':
+        this.finishMayorHeir(null);
+        break;
       case 'hunter_revenge':
         this.finishHunterRevenge(null);
         break;
@@ -581,15 +642,23 @@ export class WerewolfEngine {
   // =========================================================================
   private startNightPhase() {
     this.nightDiedThisRound = [];
+    this.nightVictims = [];
+    this.trial = null;
     this.stormActiveTonight = false;
     this.moonVeilTonight = false;
     this.fogActiveTonight = false;
     this.bloodMoon = this.extraWolfKillsNextNight > 0;
+    this.phase = 'night';
 
     for (const p of this.players) {
       p.nightSubmission = null;
       p.pointingAt = null;
       p.dayVoteTarget = null;
+      p.verdictVote = null;
+      p.justDied = false;
+      p.speaking = false;
+      p.speechLevel = 0;
+      p.emote = 'none';
       p.purifiedTonight = false;
       p.blessedAntiMagicTonight = false;
       p.jailedTonight = p.id === this.jailTargetForTonight;
@@ -616,17 +685,18 @@ export class WerewolfEngine {
     }
     this.jailTargetForTonight = null;
 
+    this.emitDiegetic({ type: 'sleep_chime' });
     this.emitDiegetic({ type: 'wolf_howl' });
     this.pushSystemChat(
-      `🌙 ĐÊM THỨ ${this.round} buông xuống. Cả làng nhắm mắt, những kẻ có chức năng đang hành động...`,
+      `🌙 ĐÊM THỨ ${this.round} buông xuống. Cả làng nhắm mắt ngủ say, đặt tay cố định và giữ im lặng...`,
       'info'
     );
 
     this.enterPhase('night', this.settings.nightDurationSec * 1000, {
       title: `ĐÊM THỨ ${this.round}`,
       subtitle: this.bloodMoon
-        ? 'Trăng Máu! Bầy Sói nổi cơn thịnh nộ đêm nay...'
-        : 'Các vai trò đêm hãy chọn mục tiêu quanh đống lửa.',
+        ? 'Trăng Máu! Cả làng nhắm mắt — Bầy Sói nổi cơn thịnh nộ đêm nay...'
+        : 'Cả làng nhắm mắt giữ im lặng. Các vai trò đêm hãy chọn mục tiêu.',
       tone: 'night',
     });
   }
@@ -1502,27 +1572,35 @@ export class WerewolfEngine {
       this.emitDiegetic({ type: 'fog_roll' });
     }
 
-    // Check Hunter / Wolf Hunter revenge!
-    const deadHunter = deadTonight.find((d) => d.roleId === 'hunter' || d.roleId === 'wolf_hunter');
-    if (deadHunter) {
-      this.startHunterRevenge(deadHunter, 'dawn');
-      return;
-    }
+    // Queue night victims for Dawn reveal & process any Hunter / Mayor interrupts first!
+    this.pendingDawnDead = deadTonight;
+    this.processDeathInterruptsOrContinue('dawn');
+  }
 
-    this.enterDawnPhase(deadTonight);
+  private formatDeadRoleSuffix(p: InternalPlayer): string {
+    if (this.settings.hideDeadRoles || p.fogShroudedUntilRound > this.round) {
+      return ' (Thân phận ẩn ❓)';
+    }
+    return ` (${getRole(p.roleId).name})`;
+  }
+
+  public getVoteWeight(p: InternalPlayer): number {
+    return Math.max(getRole(p.roleId).voteWeight || 1, p.inheritedVoteWeight || 1);
   }
 
   private enterDawnPhase(deadTonight: InternalPlayer[]) {
     // Check winner right after night deaths
     if (this.checkVictory()) return;
 
-    // Reveal previously fog-shrouded corpses
+    // Reveal previously fog-shrouded corpses (unless hideDeadRoles is active)
     for (const p of this.players) {
       if (!p.alive && p.fogShroudedUntilRound > 0 && p.fogShroudedUntilRound <= this.round) {
         p.fogShroudedUntilRound = 0;
-        p.revealedRoleId = p.roleId;
-        p.revealedFaction = p.faction;
-        this.pushSystemChat(`🌫️ Sương mù tan dần — thân phận thật của ${p.name} lộ rõ: ${getRole(p.roleId).name}!`, 'info');
+        if (!this.settings.hideDeadRoles) {
+          p.revealedRoleId = p.roleId;
+          p.revealedFaction = p.faction;
+          this.pushSystemChat(`🌫️ Sương mù tan dần — thân phận thật của ${p.name} lộ rõ: ${getRole(p.roleId).name}!`, 'info');
+        }
       }
     }
 
@@ -1532,14 +1610,26 @@ export class WerewolfEngine {
       p.pointingAt = null;
     }
 
+    // Populate Dawn victim reveal list & trigger dramatic night death VFX!
+    this.nightVictims = deadTonight.map((d) => ({
+      playerId: d.id,
+      name: d.name,
+      roleId: d.revealedRoleId,
+      faction: d.revealedFaction,
+      cause: d.deathCause,
+    }));
+    for (const d of deadTonight) {
+      this.emitDiegetic({ type: 'night_death_slash', targetPlayerId: d.id });
+    }
+
     const summary =
       deadTonight.length === 0
         ? 'Bình minh yên bình! Đêm qua không có ai thiệt mạng.'
-        : `Đêm qua ${deadTonight.map((d) => d.name).join(', ')} đã gục ngã quanh đống lửa!`;
+        : `Đêm qua ${deadTonight.map((d) => `${d.name}${this.formatDeadRoleSuffix(d)}`).join(', ')} đã gục ngã quanh đống lửa!`;
 
     this.pushSystemChat(`☀️ BÌNH MINH NGÀY ${this.round}: ${summary}`, deadTonight.length > 0 ? 'danger' : 'success');
 
-    this.enterPhase('dawn', 5500, {
+    this.enterPhase('dawn', deadTonight.length > 0 ? 6000 : 4800, {
       title: `BÌNH MINH NGÀY ${this.round}`,
       subtitle: summary,
       tone: deadTonight.length > 0 ? 'danger' : 'dawn',
@@ -1547,15 +1637,18 @@ export class WerewolfEngine {
   }
 
   // =========================================================================
-  // DAY DISCUSSION & DAY VOTING
+  // DAY DISCUSSION, NOMINATION & 2-STEP EXECUTION (AGROU + IRL RULES)
   // =========================================================================
   private startDayDiscussPhase() {
     this.secondLynchPending = false;
     this.lynchCancelledToday = false;
+    this.trial = null;
     for (const p of this.players) {
       p.hasUsedDayActionToday = false;
       p.dayVoteTarget = null;
+      p.verdictVote = null;
       p.pointingAt = null;
+      p.justDied = false;
     }
 
     this.pushSystemChat(
@@ -1571,19 +1664,26 @@ export class WerewolfEngine {
   }
 
   private startDayVotePhase() {
+    this.trial = null;
     for (const p of this.players) {
       p.dayVoteTarget = null;
+      p.verdictVote = null;
       p.pointingAt = null;
     }
 
+    const twoStep = this.settings.twoStepLynch;
     this.pushSystemChat(
-      `👉 BỎ PHIẾU TREO CỔ: Nhìn thẳng vào kẻ bạn nghi ngờ và nhấp chuột để CHỈ TAY bỏ phiếu!`,
+      twoStep
+        ? `👉 BƯỚC 1 — ĐỀ CỬ LÊN ĐÀI: Nhìn vào kẻ tình nghi và nhấp chuột CHỈ TAY để đề cử người lên đài biện hộ!`
+        : `👉 BỎ PHIẾU TREO CỔ: Nhìn thẳng vào kẻ bạn nghi ngờ và nhấp chuột để CHỈ TAY bỏ phiếu!`,
       'danger'
     );
 
     this.enterPhase('day_vote', this.settings.dayVoteDurationSec * 1000, {
-      title: 'CHỈ TAY BỎ PHIẾU',
-      subtitle: 'Nhìn vào kẻ tình nghi và bấm chuột để chỉ tay treo cổ!',
+      title: twoStep ? 'BƯỚC 1: ĐỀ CỬ LÊN ĐÀI' : 'CHỈ TAY BỎ PHIẾU',
+      subtitle: twoStep
+        ? 'Chỉ tay đề cử kẻ tình nghi nhiều phiếu nhất lên bục biện hộ!'
+        : 'Nhìn vào kẻ tình nghi và bấm chuột để chỉ tay treo cổ!',
       tone: 'vote',
     });
   }
@@ -1591,6 +1691,8 @@ export class WerewolfEngine {
   public pointOrVote(playerId: string, targetId: string | null) {
     const p = this.getPlayer(playerId);
     if (!p || !p.alive) return;
+    if (p.frozenUntilRound >= this.round) return;
+    if (this.phase !== 'day_discuss' && this.phase !== 'day_vote') return;
     if (targetId && (!this.getPlayer(targetId) || !this.getPlayer(targetId)!.alive || targetId === p.id)) {
       return;
     }
@@ -1605,10 +1707,12 @@ export class WerewolfEngine {
       p.dayVoteTarget = targetId;
 
       // Early vote completion if everyone alive who can vote has voted
-      const voters = this.players.filter((pl) => pl.alive && pl.charmedNoVoteDay !== this.round);
+      const voters = this.players.filter(
+        (pl) => pl.alive && pl.charmedNoVoteDay !== this.round && pl.frozenUntilRound < this.round
+      );
       if (voters.length > 0 && voters.every((v) => v.dayVoteTarget !== null)) {
         if (this.phaseTimer) clearTimeout(this.phaseTimer);
-        this.phaseTimer = setTimeout(() => this.resolveDayVotePhase(), 1600);
+        this.phaseTimer = setTimeout(() => this.resolveDayVotePhase(), 1400);
       }
     }
 
@@ -1657,13 +1761,11 @@ export class WerewolfEngine {
       p.usedAbilities.add('day_kill');
       this.emitDiegetic({ type: 'gunshot', fromPlayerId: p.id, targetPlayerId: t.id });
       this.killPlayer(t, 'day');
-      this.pushSystemChat(`🗡️ ÁM SÁT GIỮA BAN NGÀY! ${t.name} bất ngờ gục xuống ngay bên đống lửa!`, 'danger');
-      if (t.roleId === 'hunter' || t.roleId === 'wolf_hunter') {
-        this.startHunterRevenge(t, 'day_discuss');
-        return { ok: true };
-      }
-      this.checkVictory();
-      this.callbacks.onStateChanged();
+      this.pushSystemChat(
+        `🗡️ ÁM SÁT GIỮA BAN NGÀY! ${t.name}${this.formatDeadRoleSuffix(t)} bất ngờ gục xuống ngay bên đống lửa!`,
+        'danger'
+      );
+      this.processDeathInterruptsOrContinue('day_discuss');
       return { ok: true };
     }
 
@@ -1717,89 +1819,339 @@ export class WerewolfEngine {
       }
     }
 
-    // Tally weighted votes
+    // Tally weighted nomination votes
     const tally = new Map<string, number>();
     for (const p of this.players) {
-      if (!p.alive || !p.dayVoteTarget || p.charmedNoVoteDay === this.round) continue;
-      const weight = getRole(p.roleId).voteWeight || 1;
+      if (!p.alive || !p.dayVoteTarget || p.charmedNoVoteDay === this.round || p.frozenUntilRound >= this.round) continue;
+      const weight = this.getVoteWeight(p);
       tally.set(p.dayVoteTarget, (tally.get(p.dayVoteTarget) || 0) + weight);
     }
 
     const sorted = [...tally.entries()].sort((a, b) => b[1] - a[1]);
-    let lynched: InternalPlayer | null = null;
+    let nominee: InternalPlayer | null = null;
 
     if (sorted.length > 0) {
       const topScore = sorted[0][1];
       const tied = sorted.filter(([, score]) => score === topScore);
       if (tied.length === 1) {
-        lynched = this.getPlayer(tied[0][0]) || null;
+        nominee = this.getPlayer(tied[0][0]) || null;
       } else {
         // Tie! Check Scapegoat (Kẻ Tội Đồ)
         const scapegoat = this.players.find((p) => p.alive && p.roleId === 'scapegoat');
         if (scapegoat) {
-          lynched = scapegoat;
+          nominee = scapegoat;
           this.pushSystemChat(`⚖️ Cả làng bất đồng ý kiến! Kẻ Tội Đồ ${scapegoat.name} phải đứng ra chịu tội thay!`, 'danger');
         } else {
-          this.pushSystemChat('⚖️ Số phiếu hòa nhau! Không có ai bị treo cổ hôm nay.', 'info');
+          this.pushSystemChat('⚖️ Số phiếu đề cử hòa nhau! Không có ai lên đài hôm nay.', 'info');
         }
       }
     } else {
       this.pushSystemChat('⚖️ Cả làng bỏ phiếu trắng — không ai bị treo cổ.', 'info');
     }
 
-    if (lynched) {
-      // Giant Wolf survives first lynch!
-      if (lynched.firstLynchShield) {
-        lynched.firstLynchShield = false;
-        this.pushSystemChat(`🐺 Lớp da cứng cáp giúp ${lynched.name} sống sót thần kỳ sau lần treo cổ đầu tiên!`, 'danger');
-        lynched = null;
-      } else if (lynched.roleId === 'parasite_wolf' && lynched.parasiteHostId) {
-        const host = this.getPlayer(lynched.parasiteHostId);
-        if (host && host.alive) {
-          lynched.parasiteHostId = null;
-          this.pushSystemChat(`🪱 Ký sinh chuyển mệnh! ${host.name} đã chết thay cho kẻ bị treo cổ!`, 'danger');
-          lynched = host;
-        }
+    if (!nominee) {
+      if (this.secondLynchPending) {
+        this.secondLynchPending = false;
+        this.startDayVotePhase();
+        return;
+      }
+      this.endOfDayCleanupAndNextNight();
+      return;
+    }
+
+    if (this.settings.twoStepLynch) {
+      this.startDayDefensePhase(nominee);
+    } else {
+      this.startCondemnedSequence(nominee);
+    }
+  }
+
+  private getEligibleVerdictVoters(accusedId: string): InternalPlayer[] {
+    return this.players.filter(
+      (p) => p.alive && p.id !== accusedId && p.charmedNoVoteDay !== this.round && p.frozenUntilRound < this.round
+    );
+  }
+
+  private computeVerdictTotals(accusedId: string): {
+    guiltyWeight: number;
+    innocentWeight: number;
+    totalVoterWeight: number;
+    requiredMajority: number;
+  } {
+    const voters = this.getEligibleVerdictVoters(accusedId);
+    let totalVoterWeight = 0;
+    let guiltyWeight = 0;
+    let innocentWeight = 0;
+    for (const v of voters) {
+      const w = this.getVoteWeight(v);
+      totalVoterWeight += w;
+      if (v.verdictVote === 'guilty') guiltyWeight += w;
+      else if (v.verdictVote === 'innocent') innocentWeight += w;
+    }
+    const requiredMajority = Math.floor(totalVoterWeight / 2) + 1; // Strict > 50%!
+    return { guiltyWeight, innocentWeight, totalVoterWeight, requiredMajority };
+  }
+
+  private startDayDefensePhase(accused: InternalPlayer) {
+    for (const p of this.players) {
+      p.verdictVote = null;
+      p.pointingAt = p.id === accused.id ? null : accused.id;
+    }
+    const totals = this.computeVerdictTotals(accused.id);
+    this.trial = {
+      accusedId: accused.id,
+      ...totals,
+      stage: 'defense',
+    };
+
+    this.pushSystemChat(
+      `🔦 BƯỚC 2 — BIỆN HỘ: ${accused.name} bị đưa lên đài! Cả làng giữ trật tự nghe ${accused.name} biện hộ trong 18 giây...`,
+      'danger'
+    );
+
+    this.enterPhase('day_defense', 18000, {
+      title: `BIỆN HỘ: ${accused.name.toUpperCase()}`,
+      subtitle: 'Ánh đèn hướng vào bị cáo! Hãy nghe lời biện hộ trước khi biểu quyết quá bán.',
+      tone: 'vote',
+    });
+  }
+
+  public finishDefenseEarly(playerId: string) {
+    if (!this.trial || this.trial.accusedId !== playerId) return;
+    if (this.phase === 'day_defense') {
+      this.startDayVerdictPhase();
+    } else if (this.phase === 'last_words') {
+      this.startExecutionPhase();
+    }
+  }
+
+  private startDayVerdictPhase() {
+    if (!this.trial) {
+      this.endOfDayCleanupAndNextNight();
+      return;
+    }
+    const accused = this.getPlayer(this.trial.accusedId);
+    if (!accused || !accused.alive) {
+      this.trial = null;
+      this.endOfDayCleanupAndNextNight();
+      return;
+    }
+    for (const p of this.players) {
+      p.verdictVote = null;
+    }
+    const totals = this.computeVerdictTotals(accused.id);
+    this.trial = {
+      accusedId: accused.id,
+      ...totals,
+      stage: 'verdict',
+    };
+
+    this.pushSystemChat(
+      `⚖️ CHỐT ÁN QUÁ BÁN (>50%): Bỏ phiếu 👎 TREO CỔ hoặc 👍 THA BỔNG cho ${accused.name}! (Cần tối thiểu ${totals.requiredMajority}/${totals.totalVoterWeight} phiếu Treo Cổ)`,
+      'danger'
+    );
+
+    this.enterPhase('day_verdict', 15000, {
+      title: `BIỂU QUYẾT: ${accused.name.toUpperCase()}`,
+      subtitle: `Luật Quá Bán (>50%): Cần ≥ ${totals.requiredMajority}/${totals.totalVoterWeight} phiếu Treo Cổ!`,
+      tone: 'vote',
+    });
+  }
+
+  public submitVerdictVote(playerId: string, choice: 'guilty' | 'innocent') {
+    if (this.phase !== 'day_verdict' || !this.trial) return;
+    const p = this.getPlayer(playerId);
+    if (!p || !p.alive || p.id === this.trial.accusedId) return;
+    if (p.charmedNoVoteDay === this.round || p.frozenUntilRound >= this.round) return;
+
+    p.verdictVote = choice;
+    p.pointingAt = choice === 'guilty' ? this.trial.accusedId : null;
+    this.emitDiegetic({
+      type: choice === 'guilty' ? 'verdict_guilty' : 'verdict_innocent',
+      fromPlayerId: p.id,
+      targetPlayerId: this.trial.accusedId,
+    });
+
+    const totals = this.computeVerdictTotals(this.trial.accusedId);
+    this.trial = { ...this.trial, ...totals };
+
+    const voters = this.getEligibleVerdictVoters(this.trial.accusedId);
+    if (voters.length > 0 && voters.every((v) => v.verdictVote !== null)) {
+      if (this.phaseTimer) clearTimeout(this.phaseTimer);
+      this.phaseTimer = setTimeout(() => this.resolveDayVerdictPhase(), 1200);
+    }
+
+    this.callbacks.onStateChanged();
+  }
+
+  private resolveDayVerdictPhase() {
+    if (!this.trial) {
+      this.endOfDayCleanupAndNextNight();
+      return;
+    }
+    const accused = this.getPlayer(this.trial.accusedId);
+    if (!accused || !accused.alive) {
+      this.trial = null;
+      this.endOfDayCleanupAndNextNight();
+      return;
+    }
+
+    const totals = this.computeVerdictTotals(accused.id);
+    const passed = totals.guiltyWeight >= totals.requiredMajority;
+    this.trial = { ...this.trial, ...totals, verdictPassed: passed };
+    this.emitDiegetic({ type: 'gavel_bang' });
+
+    if (passed) {
+      this.pushSystemChat(
+        `⚖️ QUÁ BÁN! (${totals.guiltyWeight}/${totals.totalVoterWeight} phiếu Treo Cổ ≥ ${totals.requiredMajority}) — ${accused.name} bị kết án TREO CỔ!`,
+        'danger'
+      );
+      this.startCondemnedSequence(accused);
+    } else {
+      this.pushSystemChat(
+        `🕊️ THA BỔNG! (${totals.guiltyWeight} Treo Cổ / ${totals.innocentWeight} Tha Bổng — chưa quá bán ${totals.requiredMajority}) — ${accused.name} được trở về chỗ ngồi!`,
+        'success'
+      );
+      this.trial = null;
+      for (const p of this.players) {
+        p.verdictVote = null;
+        p.pointingAt = null;
+      }
+      if (this.secondLynchPending) {
+        this.secondLynchPending = false;
+        this.startDayVotePhase();
+        return;
+      }
+      this.endOfDayCleanupAndNextNight();
+    }
+  }
+
+  private startCondemnedSequence(condemned: InternalPlayer) {
+    let target: InternalPlayer | null = condemned;
+
+    // Giant Wolf survives first lynch!
+    if (target.firstLynchShield) {
+      target.firstLynchShield = false;
+      this.pushSystemChat(
+        `🐺 Lớp da cứng cáp giúp ${target.name} sống sót thần kỳ sau lần treo cổ đầu tiên!`,
+        'danger'
+      );
+      this.trial = null;
+      this.endOfDayCleanupAndNextNight();
+      return;
+    }
+
+    // Parasite Wolf transfers lynch death to host!
+    if (target.roleId === 'parasite_wolf' && target.parasiteHostId) {
+      const host = this.getPlayer(target.parasiteHostId);
+      if (host && host.alive) {
+        target.parasiteHostId = null;
+        this.pushSystemChat(`🪱 Ký sinh chuyển mệnh! ${host.name} bị kéo lên giá treo cổ thay thế!`, 'danger');
+        target = host;
       }
     }
 
-    if (lynched) {
+    const totals = this.computeVerdictTotals(target.id);
+    this.trial = {
+      accusedId: target.id,
+      guiltyWeight: this.trial?.guiltyWeight ?? totals.requiredMajority,
+      innocentWeight: this.trial?.innocentWeight ?? 0,
+      totalVoterWeight: totals.totalVoterWeight,
+      requiredMajority: totals.requiredMajority,
+      stage: this.settings.allowLastWords ? 'last_words' : 'execution',
+      verdictPassed: true,
+    };
+
+    if (this.settings.allowLastWords) {
+      this.pushSystemChat(
+        `🗣️ DI NGÔN CUỐI CÙNG: ${target.name} có 14 giây để lại lời nhắn cuối trước khi lên giá treo cổ...`,
+        'danger'
+      );
+      this.enterPhase('last_words', 14000, {
+        title: `DI NGÔN: ${target.name.toUpperCase()}`,
+        subtitle: 'Cả làng im lặng lắng nghe lời trăn trối cuối cùng trước giờ hành quyết...',
+        tone: 'danger',
+      });
+    } else {
+      this.startExecutionPhase();
+    }
+  }
+
+  private startExecutionPhase() {
+    if (!this.trial) {
+      this.endOfDayCleanupAndNextNight();
+      return;
+    }
+    const condemned = this.getPlayer(this.trial.accusedId);
+    if (!condemned || !condemned.alive) {
+      this.trial = null;
+      this.endOfDayCleanupAndNextNight();
+      return;
+    }
+
+    this.trial = { ...this.trial, stage: 'execution', verdictPassed: true };
+    for (const p of this.players) {
+      p.speaking = false;
+      p.speechLevel = 0;
+    }
+
+    this.emitDiegetic({ type: 'gallows_hang', targetPlayerId: condemned.id });
+    this.pushSystemChat(`🪢 Giá treo cổ được dựng lên! ${condemned.name} đang thi hành án treo cổ...`, 'danger');
+
+    this.enterPhase('execution', 5400, {
+      title: `HÀNH QUYẾT: ${condemned.name.toUpperCase()}`,
+      subtitle: 'Dây thừng siết chặt — bản án của ngôi làng đang được thực thi!',
+      tone: 'danger',
+    });
+  }
+
+  private finishExecutionPhase() {
+    const condemned = this.trial ? this.getPlayer(this.trial.accusedId) : null;
+    this.trial = null;
+    for (const p of this.players) {
+      p.verdictVote = null;
+      p.pointingAt = null;
+    }
+
+    if (condemned && condemned.alive) {
       // Check Angel (Day 1 lynch instant win) & Fool (any Day lynch instant win)
-      if (lynched.roleId === 'angel' && this.round === 1) {
+      if (condemned.roleId === 'angel' && this.round === 1) {
+        this.killPlayer(condemned, 'lynch');
         this.declareWinner({
           faction: 'neutral',
           title: 'THIÊN SỨ CHIẾN THẮNG!',
-          subtitle: `${lynched.name} đã bị treo cổ ngay Ngày đầu tiên và thăng thiên thắng tuyệt đối!`,
-          winnerIds: [lynched.id],
+          subtitle: `${condemned.name} đã bị treo cổ ngay Ngày đầu tiên và thăng thiên thắng tuyệt đối!`,
+          winnerIds: [condemned.id],
         });
         return;
       }
-      if (lynched.roleId === 'fool') {
+      if (condemned.roleId === 'fool') {
+        this.killPlayer(condemned, 'lynch');
         this.declareWinner({
           faction: 'neutral',
           title: 'KẺ ĐIÊN CHIẾN THẮNG!',
-          subtitle: `${lynched.name} đã đánh lừa thành công cả ngôi làng treo cổ mình!`,
-          winnerIds: [lynched.id],
+          subtitle: `${condemned.name} đã đánh lừa thành công cả ngôi làng treo cổ mình!`,
+          winnerIds: [condemned.id],
         });
         return;
       }
 
-      this.killPlayer(lynched, 'lynch');
+      this.killPlayer(condemned, 'lynch');
       this.pushSystemChat(
-        `🔥 Ngôi làng quyết định loại bỏ ${lynched.name} (${getRole(lynched.roleId).name})!`,
+        `💀 Ngôi làng đã treo cổ ${condemned.name}${this.formatDeadRoleSuffix(condemned)}!`,
         'danger'
       );
 
       // Elder lynched -> village loses powers!
-      if (lynched.roleId === 'elder') {
+      if (condemned.roleId === 'elder') {
         this.villagePowersLost = true;
         this.pushSystemChat('💀 Cả làng đã treo cổ Già Làng! Lời nguyền giáng xuống khiến Phe Dân mất hết chức năng!', 'danger');
       }
 
       // Curser lynched -> all cursed players die too!
-      if (lynched.roleId === 'curser' && lynched.cursedIds.length > 0) {
+      if (condemned.roleId === 'curser' && condemned.cursedIds.length > 0) {
         const victims: string[] = [];
-        for (const cid of lynched.cursedIds) {
+        for (const cid of condemned.cursedIds) {
           const c = this.getPlayer(cid);
           if (c && c.alive) {
             this.killPlayer(c, 'curse');
@@ -1810,23 +2162,9 @@ export class WerewolfEngine {
           this.pushSystemChat(`🔮 Lời nguyền của Kẻ Nguyền Rủa bùng nổ! ${victims.join(', ')} chết theo!`, 'danger');
         }
       }
-
-      // Hunter / Wolf Hunter revenge!
-      if (lynched.roleId === 'hunter' || lynched.roleId === 'wolf_hunter') {
-        this.startHunterRevenge(lynched, 'end_of_day');
-        return;
-      }
     }
 
-    if (this.checkVictory()) return;
-
-    if (this.secondLynchPending) {
-      this.secondLynchPending = false;
-      this.startDayVotePhase();
-      return;
-    }
-
-    this.endOfDayCleanupAndNextNight();
+    this.processDeathInterruptsOrContinue('end_of_day');
   }
 
   private endOfDayCleanupAndNextNight() {
@@ -1835,8 +2173,16 @@ export class WerewolfEngine {
       if (p.alive && p.poisonedDiesEndOfDay === this.round) {
         p.poisonedDiesEndOfDay = 0;
         this.killPlayer(p, 'poison');
-        this.pushSystemChat(`☠️ Nọc độc phát tác cuối ngày! ${p.name} gục ngã bên đống lửa!`, 'danger');
+        this.pushSystemChat(
+          `☠️ Nọc độc phát tác cuối ngày! ${p.name}${this.formatDeadRoleSuffix(p)} gục ngã bên đống lửa!`,
+          'danger'
+        );
       }
+    }
+
+    if (this.pendingHunters.length > 0 || this.pendingMayorHeirs.length > 0) {
+      this.processDeathInterruptsOrContinue('end_of_day');
+      return;
     }
 
     if (this.checkVictory()) return;
@@ -1846,13 +2192,53 @@ export class WerewolfEngine {
   }
 
   // =========================================================================
-  // HUNTER / WOLF HUNTER REVENGE SHOT
+  // CHAINED DEATH INTERRUPTS (HUNTER REVENGE & MAYOR/SHERIFF HEIR)
   // =========================================================================
-  private afterRevengeTarget: 'dawn' | 'day_discuss' | 'end_of_day' = 'end_of_day';
+  private processDeathInterruptsOrContinue(nextStep: 'dawn' | 'day_discuss' | 'end_of_day') {
+    this.afterInterruptStep = nextStep;
+    const alive = this.players.filter((p) => p.alive);
 
-  private startHunterRevenge(shooter: InternalPlayer, nextStep: 'dawn' | 'day_discuss' | 'end_of_day') {
+    // 1. Hunter / Wolf Hunter revenge fires BEFORE victory check (can swing the game!)
+    while (this.pendingHunters.length > 0) {
+      const shooterId = this.pendingHunters.shift()!;
+      const shooter = this.getPlayer(shooterId);
+      if (shooter && alive.length > 0) {
+        this.startHunterRevenge(shooter);
+        return;
+      }
+    }
+
+    if (this.checkVictory()) return;
+
+    // 2. Dead Mayor / Sheriff chooses a living heir (silent succession — no explaining why!)
+    while (this.pendingMayorHeirs.length > 0) {
+      const entry = this.pendingMayorHeirs.shift()!;
+      const picker = this.getPlayer(entry.playerId);
+      if (picker && alive.length > 0) {
+        this.startMayorHeirPhase(picker, entry.badge);
+        return;
+      }
+    }
+
+    // 3. Resume normal phase progression
+    if (nextStep === 'dawn') {
+      const deadList = this.pendingDawnDead;
+      this.pendingDawnDead = [];
+      this.enterDawnPhase(deadList);
+    } else if (nextStep === 'day_discuss') {
+      this.callbacks.onStateChanged();
+    } else {
+      if (this.secondLynchPending) {
+        this.secondLynchPending = false;
+        this.startDayVotePhase();
+      } else {
+        this.endOfDayCleanupAndNextNight();
+      }
+    }
+  }
+
+  private startHunterRevenge(shooter: InternalPlayer) {
     this.revengeShooterId = shooter.id;
-    this.afterRevengeTarget = nextStep;
     shooter.heldItem = 'musket';
     this.pushSystemChat(
       `🔫 ${shooter.name} (${getRole(shooter.roleId).name}) rút súng trong hơi thở cuối cùng! Hãy chọn 1 người kéo theo!`,
@@ -1873,48 +2259,116 @@ export class WerewolfEngine {
   private finishHunterRevenge(targetId: string | null) {
     const shooter = this.revengeShooterId ? this.getPlayer(this.revengeShooterId) : null;
     this.revengeShooterId = null;
+    if (shooter) shooter.heldItem = 'none';
 
     if (shooter && targetId) {
-      let target = this.getPlayer(targetId);
+      const target = this.getPlayer(targetId);
       if (target && target.alive) {
         this.emitDiegetic({ type: 'gunshot', fromPlayerId: shooter.id, targetPlayerId: target.id });
         if (target.roleId === 'mirror_wolf') {
           this.pushSystemChat(`🪞 Sói Phản Chiếu bật ngược phát súng của ${shooter.name}! Viên đạn trượt vào hư không!`, 'danger');
         } else {
           this.killPlayer(target, 'hunter');
-          this.pushSystemChat(`💥 ĐOÀNG! ${shooter.name} đã kéo theo ${target.name} (${getRole(target.roleId).name}) xuống mồ!`, 'danger');
+          this.pushSystemChat(
+            `💥 ĐOÀNG! ${shooter.name} đã kéo theo ${target.name}${this.formatDeadRoleSuffix(target)} xuống mồ!`,
+            'danger'
+          );
         }
       }
     }
 
-    if (this.checkVictory()) return;
+    this.processDeathInterruptsOrContinue(this.afterInterruptStep);
+  }
 
-    if (this.afterRevengeTarget === 'dawn') {
-      this.enterDawnPhase([]);
-    } else if (this.afterRevengeTarget === 'day_discuss') {
-      this.startDayDiscussPhase();
-    } else {
-      this.endOfDayCleanupAndNextNight();
+  private startMayorHeirPhase(picker: InternalPlayer, badge: string) {
+    this.mayorHeirPickerId = picker.id;
+    this.activeMayorHeirBadge = badge;
+    picker.heldItem = 'crown';
+    this.pushSystemChat(
+      `👑 ${picker.name} (${badge}) trước khi ra đi phải chỉ định 1 người còn sống kế thừa vương miện (không giải thích lý do)!`,
+      'info'
+    );
+    this.enterPhase('mayor_heir', 12000, {
+      title: `TRAO LẠI ${badge.toUpperCase()}`,
+      subtitle: `${picker.name} đang chọn người kế nhiệm vương miện trong im lặng...`,
+      tone: 'vote',
+    });
+  }
+
+  public submitMayorHeir(pickerId: string, heirId: string) {
+    if (this.phase !== 'mayor_heir' || this.mayorHeirPickerId !== pickerId) return;
+    const heir = this.getPlayer(heirId);
+    if (!heir || !heir.alive || heir.id === pickerId) return;
+    this.finishMayorHeir(heir.id);
+  }
+
+  private finishMayorHeir(heirId: string | null) {
+    const picker = this.mayorHeirPickerId ? this.getPlayer(this.mayorHeirPickerId) : null;
+    const badge = this.activeMayorHeirBadge || 'Thị Trưởng';
+    this.mayorHeirPickerId = null;
+    if (picker) picker.heldItem = 'none';
+
+    const aliveCandidates = this.players.filter((p) => p.alive && p.id !== picker?.id);
+    const chosen = (heirId ? this.getPlayer(heirId) : null) || aliveCandidates[0] || null;
+
+    if (chosen && chosen.alive) {
+      chosen.publicBadge = badge;
+      chosen.inheritedVoteWeight = Math.max(chosen.inheritedVoteWeight, 2);
+      this.emitDiegetic({ type: 'crown_pass', fromPlayerId: picker?.id, targetPlayerId: chosen.id });
+      this.pushSystemChat(
+        `👑 ${picker?.name || 'Cựu lãnh đạo'} đã trao lại vương miện ${badge} cho ${chosen.name}!`,
+        'info'
+      );
     }
+
+    this.processDeathInterruptsOrContinue(this.afterInterruptStep);
   }
 
   // =========================================================================
   // KILL CASCADE (Lovers, Wild Child, Shapeshifter, Avenger, Wolf Cub, Souls)
   // =========================================================================
-  private killPlayer(victim: InternalPlayer, cause: string, shroudWithFog = false) {
+  private killPlayer(victim: InternalPlayer, cause: DeathCause, shroudWithFog = false) {
     if (!victim.alive) return;
     victim.alive = false;
+    victim.deathCause = cause;
+    victim.justDied = true;
     victim.pointingAt = null;
     victim.dayVoteTarget = null;
+    victim.verdictVote = null;
+    victim.speaking = false;
+    victim.speechLevel = 0;
+    victim.emote = 'none';
     this.anyDeathOccurred = true;
 
     if (shroudWithFog) {
       victim.fogShroudedUntilRound = this.round + 1;
       victim.revealedRoleId = null;
       victim.revealedFaction = null;
+    } else if (this.settings.hideDeadRoles) {
+      // Hardcore IRL mystery rule: hide dead roles until Game Over (Medium can still inspect!)
+      victim.revealedRoleId = null;
+      victim.revealedFaction = null;
     } else {
       victim.revealedRoleId = victim.roleId;
       victim.revealedFaction = victim.faction;
+    }
+
+    // Queue Hunter / Wolf Hunter revenge shot
+    if ((victim.roleId === 'hunter' || victim.roleId === 'wolf_hunter') && !this.pendingHunters.includes(victim.id)) {
+      this.pendingHunters.push(victim.id);
+    }
+
+    // Queue Mayor / Sheriff silent crown succession
+    const crownBadge =
+      victim.publicBadge === 'Thị Trưởng' || victim.publicBadge === 'Cảnh Sát Trưởng'
+        ? victim.publicBadge
+        : victim.roleId === 'mayor'
+          ? 'Thị Trưởng'
+          : victim.roleId === 'sheriff'
+            ? 'Cảnh Sát Trưởng'
+            : null;
+    if (crownBadge && !this.pendingMayorHeirs.some((e) => e.playerId === victim.id)) {
+      this.pendingMayorHeirs.push({ playerId: victim.id, badge: crownBadge });
     }
 
     // Postman secret will
@@ -1960,15 +2414,6 @@ export class WerewolfEngine {
       }
     }
 
-    // Mayor / Sheriff passes badge to an alive player
-    if ((victim.roleId === 'mayor' || victim.roleId === 'sheriff') && !victim.alive) {
-      const heir = this.players.find((p) => p.alive && p.id !== victim.id);
-      if (heir) {
-        heir.publicBadge = victim.roleId === 'mayor' ? 'Thị Trưởng' : 'Cảnh Sát Trưởng';
-        this.pushSystemChat(`👑 ${victim.name} trao lại huy hiệu ${heir.publicBadge} cho ${heir.name}!`, 'info');
-      }
-    }
-
     // Cupid Lovers heartbreak!
     if (victim.loverId) {
       const lover = this.getPlayer(victim.loverId);
@@ -1977,6 +2422,206 @@ export class WerewolfEngine {
         this.killPlayer(lover, 'heartbreak');
       }
     }
+  }
+
+  // =========================================================================
+  // PERMISSIONS & STRICT RULE ENFORCEMENT (GHOST, NIGHT SILENCE, FROZEN LOCK)
+  // =========================================================================
+  public getPlayerPermissions(p: InternalPlayer): {
+    eyesClosed: boolean;
+    peekSlit: boolean;
+    canPublicSpeak: boolean;
+    canPublicChat: boolean;
+    canRotateCamera: boolean;
+    canEmote: boolean;
+    canPoint: boolean;
+    inputLockedReason: string | null;
+  } {
+    if (this.phase === 'lobby' || this.phase === 'game_over' || this.phase === 'role_reveal') {
+      return {
+        eyesClosed: false,
+        peekSlit: false,
+        canPublicSpeak: true,
+        canPublicChat: true,
+        canRotateCamera: true,
+        canEmote: true,
+        canPoint: false,
+        inputLockedReason: null,
+      };
+    }
+
+    // 1. Dead Ghost Isolation (Auto-mute, locked out of village chat, Dead Poker Face!)
+    if (!p.alive) {
+      const ghostWolfActing = this.phase === 'night' && p.roleId === 'ghost_wolf' && p.nightSubmission === null;
+      const eyesClosed = this.phase === 'night' && !this.settings.ghostsWatchNight && !ghostWolfActing;
+      return {
+        eyesClosed,
+        peekSlit: false,
+        canPublicSpeak: false,
+        canPublicChat: false,
+        canRotateCamera: !eyesClosed,
+        canEmote: false,
+        canPoint: false,
+        inputLockedReason: eyesClosed
+          ? '👻 Chế độ Nghiêm Túc: Linh hồn nhắm mắt ban đêm • Chỉ dùng kênh 🕯️ Linh Hồn'
+          : '👻 Bạn đã mất — Mic & Chat làng đã khóa (chỉ trao đổi ở kênh 🕯️ Linh Hồn)',
+      };
+    }
+
+    // 2. Hard-Locked: Frozen by Snow Wolf or Jailed by Jailer!
+    const isFrozen = p.frozenUntilRound >= this.round;
+    const isJailedNow = this.phase === 'night' && p.jailedTonight;
+    if (isFrozen || isJailedNow) {
+      const eyesClosed = this.phase === 'night';
+      return {
+        eyesClosed,
+        peekSlit: false,
+        canPublicSpeak: false,
+        canPublicChat: false,
+        canRotateCamera: false,
+        canEmote: false,
+        canPoint: false,
+        inputLockedReason: isJailedNow
+          ? '🔒 Bạn đang bị Quản Ngục giam giữ (khóa góc nhìn, mic & kỹ năng)!'
+          : '❄️ Bạn bị Sói Tuyết đóng băng (khóa mic, chat, xoay góc nhìn & bỏ phiếu)!',
+      };
+    }
+
+    // 3. Night Phase Silence & Eyelids Shut
+    if (this.phase === 'night') {
+      const isPeeking = p.roleId === 'little_girl' && p.nightSubmission?.subMode === 'peek';
+      const canAct = this.canPlayerActAtNight(p) && p.nightSubmission === null;
+      const eyesClosed = !canAct && !isPeeking;
+      const isWolf = getRole(p.roleId).wakesWithPack;
+      return {
+        eyesClosed,
+        peekSlit: isPeeking,
+        canPublicSpeak: false,
+        canPublicChat: false,
+        canRotateCamera: !eyesClosed,
+        canEmote: false,
+        canPoint: false,
+        inputLockedReason: isWolf
+          ? '🌙 Ban đêm giữ im lặng — chỉ trò chuyện trong kênh 🐺 Bầy Sói'
+          : eyesClosed
+            ? '😴 Đang nhắm mắt ngủ say — Mic & Chat công khai đã khóa'
+            : '🌙 Đêm khuya giữ im lặng — hãy hoàn tất kỹ năng của bạn',
+      };
+    }
+
+    // 4. Execution Animation Lock
+    if (this.phase === 'execution') {
+      return {
+        eyesClosed: false,
+        peekSlit: false,
+        canPublicSpeak: false,
+        canPublicChat: false,
+        canRotateCamera: true,
+        canEmote: false,
+        canPoint: false,
+        inputLockedReason: '🪢 Ngôi làng đang thi hành án treo cổ...',
+      };
+    }
+
+    // 5. Spotlight Defense & Last Words (Accused has the stage!)
+    if (this.phase === 'day_defense' || this.phase === 'last_words') {
+      const isAccused = this.trial?.accusedId === p.id;
+      if (isAccused) {
+        return {
+          eyesClosed: false,
+          peekSlit: false,
+          canPublicSpeak: true,
+          canPublicChat: true,
+          canRotateCamera: true,
+          canEmote: true,
+          canPoint: false,
+          inputLockedReason: null,
+        };
+      }
+      return {
+        eyesClosed: false,
+        peekSlit: false,
+        canPublicSpeak: false,
+        canPublicChat: false,
+        canRotateCamera: true,
+        canEmote: false,
+        canPoint: false,
+        inputLockedReason:
+          this.phase === 'last_words'
+            ? '🤫 Cả làng im lặng lắng nghe Di ngôn cuối cùng...'
+            : '🔦 Cả làng giữ trật tự lắng nghe bị cáo biện hộ...',
+      };
+    }
+
+    // 6. Silent Interrupts (Mayor Heir & Hunter Revenge)
+    if (this.phase === 'mayor_heir' || this.phase === 'hunter_revenge') {
+      return {
+        eyesClosed: false,
+        peekSlit: false,
+        canPublicSpeak: false,
+        canPublicChat: false,
+        canRotateCamera: true,
+        canEmote: false,
+        canPoint: false,
+        inputLockedReason:
+          this.phase === 'mayor_heir'
+            ? '👑 Thị Trưởng trao lại vương miện trong im lặng (không giải thích lý do)...'
+            : '🔫 Thợ Săn đang ngắm phát súng cuối cùng...',
+      };
+    }
+
+    // 7. Open Day Phases (Dawn, Discussion, Nomination Vote, Verdict Vote)
+    return {
+      eyesClosed: false,
+      peekSlit: false,
+      canPublicSpeak: true,
+      canPublicChat: true,
+      canRotateCamera: true,
+      canEmote: true,
+      canPoint: this.phase === 'day_discuss' || this.phase === 'day_vote',
+      inputLockedReason: null,
+    };
+  }
+
+  public canSendChatOnChannel(playerId: string, requestedChannel: 'public' | 'wolf' | 'dead'): { ok: boolean; channel: 'public' | 'wolf' | 'dead'; error?: string } {
+    const p = this.getPlayer(playerId);
+    if (!p) return { ok: false, channel: 'public', error: 'Không tìm thấy người chơi.' };
+
+    if (this.phase === 'lobby' || this.phase === 'game_over') {
+      return { ok: true, channel: 'public' };
+    }
+
+    // Dead players can ONLY speak in Ghost channel!
+    if (!p.alive) {
+      return { ok: true, channel: 'dead' };
+    }
+
+    const perms = this.getPlayerPermissions(p);
+
+    // Pack wolves can whisper in Wolf channel at night (unless frozen/jailed)
+    if (requestedChannel === 'wolf') {
+      if (!getRole(p.roleId).wakesWithPack) {
+        return { ok: false, channel: 'public', error: 'Bạn không thuộc Bầy Ma Sói.' };
+      }
+      if (p.frozenUntilRound >= this.round || (this.phase === 'night' && p.jailedTonight)) {
+        return { ok: false, channel: 'wolf', error: perms.inputLockedReason || 'Bạn đang bị khóa.' };
+      }
+      return { ok: true, channel: 'wolf' };
+    }
+
+    // Medium / Ghost Hunter / Spirit Wolf may read/write Ghost channel
+    if (requestedChannel === 'dead') {
+      if (['medium', 'ghost_hunter', 'spirit_wolf'].includes(p.roleId)) {
+        return { ok: true, channel: 'dead' };
+      }
+      return { ok: false, channel: 'public', error: 'Bạn không thể giao tiếp với linh hồn.' };
+    }
+
+    // Public village channel enforcement
+    if (!perms.canPublicChat) {
+      return { ok: false, channel: 'public', error: perms.inputLockedReason || 'Kênh làng đang tạm khóa.' };
+    }
+    return { ok: true, channel: 'public' };
   }
 
   // =========================================================================
@@ -2119,6 +2764,9 @@ export class WerewolfEngine {
 
   private declareWinner(info: WinnerInfo) {
     this.winner = info;
+    this.trial = null;
+    this.mayorHeirPickerId = null;
+    this.revengeShooterId = null;
     // Reveal all roles on game over!
     for (const p of this.players) {
       p.revealedRoleId = p.roleId;
@@ -2133,17 +2781,21 @@ export class WerewolfEngine {
   }
 
   // =========================================================================
-  // SNAPSHOT GENERATION WITH DIEGETIC CUE VISIBILITY FILTERING
+  // SNAPSHOT GENERATION WITH DIEGETIC CUE & ANTI-CHEAT VISIBILITY FILTERING
   // =========================================================================
   public getSnapshotFor(viewerId: string): GameStateSnapshot {
     const viewer = this.getPlayer(viewerId) || null;
+    const viewerPerms = viewer ? this.getPlayerPermissions(viewer) : null;
+    const viewerIsPackWolf = Boolean(viewer && viewer.alive && getRole(viewer.roleId).wakesWithPack);
+    const viewerIsWatchingGhost = Boolean(viewer && !viewer.alive && this.settings.ghostsWatchNight);
+    const viewerIsPeekingGirl = Boolean(viewerPerms?.peekSlit);
 
     // Count votes for live diegetic tally beads
     const voteCounts = new Map<string, number>();
     if (this.phase === 'day_vote') {
       for (const p of this.players) {
-        if (p.alive && p.dayVoteTarget && p.charmedNoVoteDay !== this.round) {
-          const w = getRole(p.roleId).voteWeight || 1;
+        if (p.alive && p.dayVoteTarget && p.charmedNoVoteDay !== this.round && p.frozenUntilRound < this.round) {
+          const w = this.getVoteWeight(p);
           voteCounts.set(p.dayVoteTarget, (voteCounts.get(p.dayVoteTarget) || 0) + w);
         }
       }
@@ -2153,7 +2805,11 @@ export class WerewolfEngine {
       const visibleStatuses: DiegeticStatusType[] = [];
 
       // Publicly visible 3D diegetic indicators
-      if (p.publicBadge && (p.roleId === 'mayor' || p.roleId === 'sheriff' || p.roleId === 'queen')) {
+      if (
+        p.publicBadge === 'Thị Trưởng' ||
+        p.publicBadge === 'Cảnh Sát Trưởng' ||
+        p.publicBadge === 'Nữ Hoàng'
+      ) {
         visibleStatuses.push('crown');
       }
       if (p.frozenUntilRound >= this.round && p.alive) visibleStatuses.push('frost');
@@ -2180,7 +2836,7 @@ export class WerewolfEngine {
         // Curser sees glowing purple runes on cursed players!
         if (viewer.cursedIds.includes(p.id)) visibleStatuses.push('curse');
 
-        // Lovers see floating rose hearts on each other!
+        // Lovers see floating rose hearts on each other (no role reveal, no night chat!)
         if (viewer.loverId === p.id || (viewer.id === p.id && viewer.loverId)) {
           visibleStatuses.push('heart');
         }
@@ -2203,26 +2859,57 @@ export class WerewolfEngine {
         }
       }
 
+      // ANTI-CHEAT SLEEP FILTERING AT NIGHT:
+      // Living players NEVER see non-wolf roles awake! Only fellow Pack Wolves see each other awake,
+      // Peeking Little Girl sees Pack Wolves awake, and watching Ghosts see active night roles awake.
+      let sleeping = false;
+      if (this.phase === 'night') {
+        if (viewer && p.id === viewer.id) {
+          sleeping = Boolean(viewerPerms?.eyesClosed);
+        } else if (!p.alive) {
+          sleeping = !this.settings.ghostsWatchNight;
+        } else if (viewerIsPackWolf && getRole(p.roleId).wakesWithPack) {
+          sleeping = false;
+        } else if (viewerIsPeekingGirl && getRole(p.roleId).wakesWithPack) {
+          sleeping = false;
+        } else if (viewerIsWatchingGhost) {
+          sleeping = !(this.canPlayerActAtNight(p) && p.nightSubmission === null);
+        } else {
+          sleeping = true;
+        }
+      }
+
       // Only reveal pointing during Day or to fellow pack wolves at Night (or self)
       let shownPointing: string | null = null;
-      if (this.phase === 'day_discuss' || this.phase === 'day_vote' || this.phase === 'hunter_revenge') {
-        shownPointing = p.pointingAt;
-      } else if (this.phase === 'night' && viewer) {
+      if (
+        this.phase === 'day_discuss' ||
+        this.phase === 'day_vote' ||
+        this.phase === 'day_defense' ||
+        this.phase === 'day_verdict' ||
+        this.phase === 'hunter_revenge'
+      ) {
+        shownPointing = p.alive || p.id === this.revengeShooterId ? p.pointingAt : null;
+      } else if (this.phase === 'night' && viewer && !sleeping) {
         if (p.id === viewer.id) shownPointing = p.pointingAt;
-        else if (getRole(viewer.roleId).wakesWithPack && getRole(p.roleId).wakesWithPack) {
+        else if (viewerIsPackWolf && getRole(p.roleId).wakesWithPack) {
           shownPointing = p.pointingAt;
         }
       }
 
-      // Only show held 3D item during Day/Revenge, or for self/pack wolves during Night
+      // Only show held 3D item during Revenge/MayorHeir, or for self/pack wolves during Night
       let shownItem: HeldItemType = 'none';
       if (this.phase === 'hunter_revenge' && p.id === this.revengeShooterId) {
         shownItem = 'musket';
+      } else if (this.phase === 'mayor_heir' && p.id === this.mayorHeirPickerId) {
+        shownItem = 'crown';
       } else if (viewer && p.id === viewer.id) {
         shownItem = p.heldItem;
-      } else if (this.phase === 'night' && viewer && getRole(viewer.roleId).wakesWithPack && getRole(p.roleId).wakesWithPack) {
+      } else if (this.phase === 'night' && !sleeping && viewerIsPackWolf && getRole(p.roleId).wakesWithPack) {
         shownItem = p.heldItem;
       }
+
+      // Mask look/speech/emote when sleeping at night so no one leaks waking status!
+      const hideTelemetry = this.phase === 'night' && sleeping;
 
       return {
         id: p.id,
@@ -2233,23 +2920,27 @@ export class WerewolfEngine {
         alive: p.alive,
         connected: p.connected,
         avatar: p.avatar,
-        lookYaw: p.lookYaw,
-        lookPitch: p.lookPitch,
+        lookYaw: hideTelemetry ? 0 : p.lookYaw,
+        lookPitch: hideTelemetry ? 0 : p.lookPitch,
         pointingAt: shownPointing,
-        emote: p.emote,
-        speaking: p.speaking,
-        speechLevel: p.speechLevel,
+        emote: hideTelemetry || !p.alive ? 'none' : p.emote,
+        speaking: hideTelemetry || !p.alive ? false : p.speaking,
+        speechLevel: hideTelemetry || !p.alive ? 0 : p.speechLevel,
         heldItem: shownItem,
         visibleStatuses,
         revealedRoleId: p.revealedRoleId,
         revealedFaction: p.revealedFaction,
         publicBadge: p.publicBadge,
         voteCount: voteCounts.get(p.id) || 0,
+        sleeping,
+        verdictVote: this.phase === 'day_verdict' ? p.verdictVote : null,
+        deathCause: p.deathCause,
+        justDied: p.justDied,
       };
     });
 
     let me: PlayerPrivateState | null = null;
-    if (viewer && this.phase !== 'lobby') {
+    if (viewer && viewerPerms && this.phase !== 'lobby') {
       const def = getRole(viewer.roleId);
       const displayRoleId = viewer.roleId === 'drunk' && this.round < 4 ? 'villager' : viewer.roleId;
 
@@ -2269,21 +2960,44 @@ export class WerewolfEngine {
 
       const canActNow =
         this.canPlayerActAtNight(viewer) ||
-        (this.phase === 'hunter_revenge' && this.revengeShooterId === viewer.id);
+        (this.phase === 'hunter_revenge' && this.revengeShooterId === viewer.id) ||
+        (this.phase === 'mayor_heir' && this.mayorHeirPickerId === viewer.id);
 
       let actionPrompt = '';
       if (this.phase === 'hunter_revenge' && this.revengeShooterId === viewer.id) {
-        actionPrompt = 'Chọn 1 người quanh đống lửa để nổ súng kéo theo!';
+        actionPrompt = 'Chọn 1 người còn sống quanh đống lửa để nổ súng kéo theo!';
+      } else if (this.phase === 'mayor_heir' && this.mayorHeirPickerId === viewer.id) {
+        actionPrompt = `Chọn 1 người còn sống để trao lại vương miện ${this.activeMayorHeirBadge} (không giải thích lý do)!`;
       } else if (canActNow) {
         actionPrompt = `${def.name}: ${def.description}`;
       } else if (this.phase === 'night') {
         actionPrompt = viewer.alive
-          ? 'Đêm nay bạn ngủ yên bên đống lửa. Hãy lắng nghe động tĩnh...'
-          : 'Bạn đã thành linh hồn. Có thể trò chuyện với người đã khuất.';
+          ? 'Đêm nay bạn nhắm mắt ngủ yên bên đống lửa. Hãy giữ im lặng...'
+          : this.settings.ghostsWatchNight
+            ? 'Bạn là linh hồn đang quan sát màn đêm. Chỉ trò chuyện ở kênh 🕯️ Linh Hồn.'
+            : 'Chế độ Nghiêm Túc: Linh hồn cũng nhắm mắt ban đêm.';
       } else if (this.phase === 'day_vote') {
-        actionPrompt = viewer.charmedNoVoteDay === this.round
-          ? 'Bạn bị Sói Biển mê hoặc — mất quyền bỏ phiếu hôm nay!'
-          : 'Nhìn vào kẻ tình nghi và bấm chuột để CHỈ TAY bỏ phiếu treo cổ!';
+        actionPrompt =
+          viewer.charmedNoVoteDay === this.round
+            ? 'Bạn bị Sói Biển mê hoặc — mất quyền bỏ phiếu hôm nay!'
+            : this.settings.twoStepLynch
+              ? 'Bước 1: Nhìn vào kẻ tình nghi và bấm chuột CHỈ TAY để đề cử lên đài biện hộ!'
+              : 'Nhìn vào kẻ tình nghi và bấm chuột để CHỈ TAY bỏ phiếu treo cổ!';
+      } else if (this.phase === 'day_defense') {
+        actionPrompt =
+          this.trial?.accusedId === viewer.id
+            ? 'Ánh đèn đang chiếu vào bạn! Hãy trình bày lời biện hộ của mình.'
+            : 'Hãy lắng nghe bị cáo biện hộ trước khi bỏ phiếu Quá Bán (>50%).';
+      } else if (this.phase === 'day_verdict') {
+        actionPrompt =
+          this.trial?.accusedId === viewer.id
+            ? 'Cả làng đang biểu quyết số phận của bạn...'
+            : 'Bước 2: Chọn 👎 TREO CỔ hoặc 👍 THA BỔNG (cần quá bán >50% để treo cổ)!';
+      } else if (this.phase === 'last_words') {
+        actionPrompt =
+          this.trial?.accusedId === viewer.id
+            ? 'Lời trăn trối cuối cùng của bạn trước khi giá treo cổ hoạt động!'
+            : 'Đang lắng nghe di ngôn cuối cùng...';
       } else if (this.phase === 'day_discuss') {
         actionPrompt = 'Xoay camera quan sát từng người, chỉ tay nghi vấn và thảo luận!';
       }
@@ -2291,7 +3005,12 @@ export class WerewolfEngine {
       // Check Day active ability availability
       let canDayAction = false;
       let dayActionLabel: string | undefined;
-      if (viewer.alive && (this.phase === 'day_discuss' || this.phase === 'day_vote')) {
+      if (
+        viewer.alive &&
+        viewer.frozenUntilRound < this.round &&
+        viewer.silencedUntilRound < this.round &&
+        (this.phase === 'day_discuss' || this.phase === 'day_vote')
+      ) {
         if (viewer.roleId === 'jailer' && !viewer.hasUsedDayActionToday) {
           canDayAction = true;
           dayActionLabel = '🔒 Giam 1 Người Đêm Nay';
@@ -2340,6 +3059,14 @@ export class WerewolfEngine {
         hasHealedSelfLastNight: viewer.hasHealedSelfLastNight,
         canDayAction,
         dayActionLabel,
+        eyesClosed: viewerPerms.eyesClosed,
+        peekSlit: viewerPerms.peekSlit,
+        inputLockedReason: viewerPerms.inputLockedReason,
+        canPublicSpeak: viewerPerms.canPublicSpeak,
+        canPublicChat: viewerPerms.canPublicChat,
+        canRotateCamera: viewerPerms.canRotateCamera,
+        canEmote: viewerPerms.canEmote,
+        verdictChoice: this.phase === 'day_verdict' ? viewer.verdictVote : null,
       };
     }
 
@@ -2351,7 +3078,13 @@ export class WerewolfEngine {
         return getRole(viewer.roleId).wakesWithPack || this.phase === 'game_over';
       }
       if (m.channel === 'dead') {
-        return !viewer.alive || viewer.roleId === 'medium' || viewer.roleId === 'ghost_hunter' || viewer.roleId === 'spirit_wolf' || this.phase === 'game_over';
+        return (
+          !viewer.alive ||
+          viewer.roleId === 'medium' ||
+          viewer.roleId === 'ghost_hunter' ||
+          viewer.roleId === 'spirit_wolf' ||
+          this.phase === 'game_over'
+        );
       }
       return false;
     });
@@ -2376,6 +3109,9 @@ export class WerewolfEngine {
       announcement: this.announcement,
       winner: this.winner,
       revengeShooterId: this.revengeShooterId,
+      trial: this.trial,
+      mayorHeirPickerId: this.mayorHeirPickerId,
+      nightVictims: this.nightVictims,
     };
   }
 }

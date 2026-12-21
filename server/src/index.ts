@@ -482,21 +482,47 @@ io.on('connection', (socket: Socket) => {
     ctx.room.engine.forceSkipPhase(ctx.playerId);
   });
 
-  // High-frequency 3D head look sync (lightweight, never triggers full state!)
+  // High-frequency 3D head look sync (lightweight, never triggers full state, masked during Night!)
   socket.on('look_update', (payload: { yaw: number; pitch: number }) => {
     const ctx = getSession(socket);
     if (!ctx) return;
     const p = ctx.room.engine.getPlayer(ctx.playerId);
     if (!p) return;
+    const perms = ctx.room.engine.getPlayerPermissions(p);
+    if (!perms.canRotateCamera) return;
     p.lookYaw = Number(payload.yaw) || 0;
     p.lookPitch = Number(payload.pitch) || 0;
+    // CRITICAL ANTI-CHEAT: Never broadcast head-turn telemetry publicly during Night!
+    if (ctx.room.engine.phase === 'night') return;
     socket.to(ctx.room.code).emit('peer_look', { playerId: ctx.playerId, yaw: p.lookYaw, pitch: p.lookPitch });
   });
 
   socket.on('point_player', (payload: { targetId: string | null }) => {
     const ctx = getSession(socket);
     if (!ctx) return;
+    const p = ctx.room.engine.getPlayer(ctx.playerId);
+    if (!p || !ctx.room.engine.getPlayerPermissions(p).canPoint) return;
     ctx.room.engine.pointOrVote(ctx.playerId, payload.targetId);
+  });
+
+  socket.on('verdict_vote', (payload: { choice: 'guilty' | 'innocent' }) => {
+    const ctx = getSession(socket);
+    if (!ctx) return;
+    if (payload?.choice !== 'guilty' && payload?.choice !== 'innocent') return;
+    ctx.room.engine.submitVerdictVote(ctx.playerId, payload.choice);
+  });
+
+  socket.on('finish_defense', () => {
+    const ctx = getSession(socket);
+    if (!ctx) return;
+    ctx.room.engine.finishDefenseEarly(ctx.playerId);
+  });
+
+  socket.on('mayor_heir', (payload: { targetId: string }) => {
+    const ctx = getSession(socket);
+    if (!ctx) return;
+    if (!payload?.targetId) return;
+    ctx.room.engine.submitMayorHeir(ctx.playerId, payload.targetId);
   });
 
   socket.on('send_emote', (payload: { emote: EmoteType }) => {
@@ -504,6 +530,8 @@ io.on('connection', (socket: Socket) => {
     if (!ctx) return;
     const p = ctx.room.engine.getPlayer(ctx.playerId);
     if (!p) return;
+    // Strict Dead Poker Face, Night Silence, and Frozen lock enforcement!
+    if (!ctx.room.engine.getPlayerPermissions(p).canEmote) return;
     p.emote = payload.emote;
     scheduleBroadcastRoomState(ctx.room);
     setTimeout(() => {
@@ -534,32 +562,54 @@ io.on('connection', (socket: Socket) => {
     ctx.room.engine.submitHunterShot(ctx.playerId, payload.targetId);
   });
 
-  socket.on('send_chat', (payload: { text: string; channel?: 'public' | 'wolf' | 'dead' }) => {
-    const ctx = getSession(socket);
-    if (!ctx) return;
-    const p = ctx.room.engine.getPlayer(ctx.playerId);
-    if (!p) return;
+  socket.on(
+    'send_chat',
+    (
+      payload: { text: string; channel?: 'public' | 'wolf' | 'dead' },
+      cb?: (res: { ok: boolean; error?: string }) => void
+    ) => {
+      const ctx = getSession(socket);
+      if (!ctx) return;
+      const p = ctx.room.engine.getPlayer(ctx.playerId);
+      if (!p) return;
 
-    let ch: 'public' | 'wolf' | 'dead' = payload.channel || 'public';
-    if (!p.alive && ctx.room.engine.phase !== 'game_over') ch = 'dead';
-    if (ch === 'wolf' && !getRole(p.roleId).wakesWithPack) ch = 'public';
+      const requested: 'public' | 'wolf' | 'dead' = payload.channel || 'public';
+      const check = ctx.room.engine.canSendChatOnChannel(ctx.playerId, requested);
+      if (!check.ok) {
+        cb?.({ ok: false, error: check.error });
+        return;
+      }
 
-    p.speaking = true;
-    p.speechLevel = 0.8;
-    ctx.room.engine.pushChat(p.id, p.name, payload.text, ch);
-    setTimeout(() => {
-      p.speaking = false;
-      p.speechLevel = 0;
-      ctx.room.engine.emitPeerVoice(p.id, false, 0);
-    }, 2400);
-  });
+      const ch = check.channel;
+      if (ch === 'public') {
+        p.speaking = true;
+        p.speechLevel = 0.8;
+        setTimeout(() => {
+          p.speaking = false;
+          p.speechLevel = 0;
+          ctx.room.engine.emitPeerVoice(p.id, false, 0);
+        }, 2400);
+      }
+      ctx.room.engine.pushChat(p.id, p.name, payload.text, ch);
+      cb?.({ ok: true });
+    }
+  );
 
-  // WebRTC Voice Chat signaling & speaking level
+  // WebRTC Voice Chat signaling & speaking level (strictly gated by Ghost/Night/Frozen mute!)
   socket.on('voice_level', (payload: { speaking: boolean; level: number }) => {
     const ctx = getSession(socket);
     if (!ctx) return;
     const p = ctx.room.engine.getPlayer(ctx.playerId);
     if (!p) return;
+    const perms = ctx.room.engine.getPlayerPermissions(p);
+    if (!perms.canPublicSpeak) {
+      if (p.speaking) {
+        p.speaking = false;
+        p.speechLevel = 0;
+        socket.to(ctx.room.code).emit('peer_voice', { playerId: ctx.playerId, speaking: false, level: 0 });
+      }
+      return;
+    }
     p.speaking = Boolean(payload.speaking);
     p.speechLevel = Math.max(0, Math.min(1, Number(payload.level) || 0));
     socket.to(ctx.room.code).emit('peer_voice', { playerId: ctx.playerId, speaking: p.speaking, level: p.speechLevel });

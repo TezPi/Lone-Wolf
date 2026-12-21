@@ -77,6 +77,10 @@ const playerSpeechBubbles = new Map<string, { text: string; expiresAt: number }>
 // =========================================================================
 const elSceneHost = document.getElementById('scene-canvas-host')!;
 const elWorldLayer = document.getElementById('diegetic-world-layer')!;
+const elEyelidOverlay = document.getElementById('eyelid-overlay')!;
+const elEyelidTitle = document.getElementById('eyelid-caption-title')!;
+const elEyelidSub = document.getElementById('eyelid-caption-sub')!;
+const elStatusVignette = document.getElementById('status-vignette')!;
 const elReticle = document.getElementById('fp-reticle')!;
 const elReticleLabel = document.getElementById('reticle-label')!;
 const elPhaseBanner = document.getElementById('phase-banner')!;
@@ -87,6 +91,7 @@ const elTitleScreen = document.getElementById('title-screen')!;
 const elLobbyScreen = document.getElementById('lobby-screen')!;
 const elGameHud = document.getElementById('game-hud')!;
 const elGameoverModal = document.getElementById('gameover-modal')!;
+const elRulesModal = document.getElementById('rules-modal')!;
 
 const inputPlayerName = document.getElementById('player-name-input') as HTMLInputElement;
 const inputJoinCode = document.getElementById('join-code-input') as HTMLInputElement;
@@ -145,11 +150,20 @@ const scene = new CampfireScene(elSceneHost, {
     }
     const p = currentState.players.find((pl) => pl.id === playerId);
     if (!p) return;
-    let actionHint = 'Chỉ tay';
-    if (currentState.phase === 'day_vote') actionHint = 'Nhấp để CHỈ TAY bỏ phiếu';
-    else if (currentState.phase === 'night' && currentState.me?.canActNow) actionHint = 'Nhấp để chọn mục tiêu kỹ năng';
-    else if (currentState.phase === 'hunter_revenge' && currentState.revengeShooterId === currentState.myPlayerId) actionHint = 'Nhấp để NỔ SÚNG kéo theo!';
-    else if (dayAbilityPending) actionHint = 'Nhấp để kích hoạt kỹ năng ban ngày';
+    let actionHint = 'Quan sát';
+    if (currentState.phase === 'day_vote') {
+      actionHint = currentState.settings.twoStepLynch ? 'Nhấp để CHỈ TAY đề cử lên đài' : 'Nhấp để CHỈ TAY bỏ phiếu';
+    } else if (currentState.phase === 'day_discuss') {
+      actionHint = 'Nhấp để CHỈ TAY nghi ngờ';
+    } else if (currentState.phase === 'night' && currentState.me?.canActNow) {
+      actionHint = 'Nhấp để chọn mục tiêu kỹ năng';
+    } else if (currentState.phase === 'hunter_revenge' && currentState.revengeShooterId === currentState.myPlayerId) {
+      actionHint = 'Nhấp để NỔ SÚNG kéo theo!';
+    } else if (currentState.phase === 'mayor_heir' && currentState.mayorHeirPickerId === currentState.myPlayerId) {
+      actionHint = 'Nhấp để TRAO VƯƠNG MIỆN kế nhiệm!';
+    } else if (dayAbilityPending) {
+      actionHint = 'Nhấp để kích hoạt kỹ năng ban ngày';
+    }
 
     elReticleLabel.textContent = `${p.name} — ${actionHint}`;
     elReticleLabel.classList.add('visible');
@@ -166,6 +180,13 @@ const scene = new CampfireScene(elSceneHost, {
     renderProjectedWorldTags(tags);
   },
 });
+
+function setChatChannelUI(ch: 'public' | 'wolf' | 'dead') {
+  activeChatChannel = ch;
+  document.querySelectorAll('#chat-channel-tabs .ch-tab').forEach((t) => {
+    t.classList.toggle('active', (t as HTMLElement).dataset.channel === ch);
+  });
+}
 
 // =========================================================================
 // SOCKET EVENTS (Auto-Rejoin + Monotonic Version Guard)
@@ -215,20 +236,39 @@ socket.on('game_state', (snapshot: GameStateSnapshot) => {
 
   const prevPhase = currentState?.phase;
   const prevRound = currentState?.round;
+  const prevAlive = currentState?.players.find((p) => p.id === currentState?.myPlayerId)?.alive;
   activeRoomCode = snapshot.roomCode;
   lastStateVersion = snapshot.stateVersion || 0;
   currentState = snapshot;
 
-  // Reset per-phase client selection
+  const mePub = snapshot.players.find((p) => p.id === snapshot.myPlayerId);
+
+  // Reset per-phase client selection & smart channel switching
   if (prevPhase !== snapshot.phase || prevRound !== snapshot.round) {
     selectedNightTargets = [];
     selectedSubModeId = snapshot.me?.availableSubModes?.[0]?.id;
     dayAbilityPending = false;
     scene.setSelectedTargets([]);
 
-    if (snapshot.phase === 'night') sound.playWolfHowl();
+    if (snapshot.phase === 'night') {
+      sound.playWolfHowl();
+      if (mePub?.alive && snapshot.me && getRole(snapshot.me.roleId).wakesWithPack) {
+        setChatChannelUI('wolf');
+      }
+    }
     if (snapshot.phase === 'dawn') sound.playDawnChime();
     if (snapshot.phase === 'role_reveal') sound.playCardFlip();
+    if (snapshot.phase === 'day_discuss' && mePub?.alive) {
+      setChatChannelUI('public');
+    }
+  }
+
+  // Immediately isolate dead player into Ghost channel & auto-mute mic!
+  if (mePub && !mePub.alive && prevAlive !== false && snapshot.phase !== 'game_over') {
+    setChatChannelUI('dead');
+  }
+  if (snapshot.me && !snapshot.me.canPublicSpeak && !voice.isMuted()) {
+    voice.setMuted(true);
   }
 
   // Extract latest chat messages for 3D diegetic speech bubbles & unread counter
@@ -256,8 +296,8 @@ socket.on('game_state', (snapshot: GameStateSnapshot) => {
     lastSeenChatId = latest.id;
   }
 
-  // Connect WebRTC peers if mic is active
-  if (!voice.isMuted()) {
+  // Connect WebRTC peers if mic is active and allowed
+  if (!voice.isMuted() && (!snapshot.me || snapshot.me.canPublicSpeak)) {
     const humanIds = snapshot.players.filter((p) => !p.isBot).map((p) => p.id);
     voice.connectToPeers(humanIds, snapshot.myPlayerId);
   }
@@ -293,20 +333,33 @@ socket.on('diegetic_event', (evt: DiegeticEvent) => {
   else if (evt.type === 'fire_burst') sound.playFireBurst();
   else if (evt.type === 'bear_growl') sound.playBearGrowl();
   else if (evt.type === 'wolf_howl') sound.playWolfHowl();
+  else if (evt.type === 'gallows_hang') sound.playExecutionSequence();
+  else if (evt.type === 'night_death_slash') sound.playNightSlash();
+  else if (evt.type === 'sleep_chime') sound.playSleepChime();
+  else if (evt.type === 'verdict_guilty') sound.playVerdictVote(true);
+  else if (evt.type === 'verdict_innocent') sound.playVerdictVote(false);
+  else if (evt.type === 'crown_pass') sound.playCrownChime();
 });
 
 // =========================================================================
-// 3D CLICK INTERACTION (Point, Vote, Night Skill Target, Day Ability, Hunter)
+// 3D CLICK INTERACTION (Point, Vote, Night Skill Target, Day Ability, Hunter, Mayor)
 // =========================================================================
 function handleClick3DPlayer(targetId: string) {
   if (!currentState || currentState.phase === 'lobby' || currentState.phase === 'game_over') return;
   const me = currentState.me;
-  if (!me) return;
+  if (!me || me.eyesClosed) return;
 
   // Hunter / Wolf Hunter revenge shot!
   if (currentState.phase === 'hunter_revenge' && currentState.revengeShooterId === currentState.myPlayerId) {
     socket.emit('hunter_shot', { targetId });
     sound.playGunshot();
+    return;
+  }
+
+  // Dying Mayor / Sheriff silent crown succession!
+  if (currentState.phase === 'mayor_heir' && currentState.mayorHeirPickerId === currentState.myPlayerId) {
+    socket.emit('mayor_heir', { targetId });
+    sound.playCrownChime();
     return;
   }
 
@@ -343,10 +396,11 @@ function handleClick3DPlayer(targetId: string) {
     return;
   }
 
-  // Day Discuss & Day Vote: Point directly in 3D space!
+  // Day Discuss & Day Vote: Point directly in 3D space! (Dead/Frozen blocked!)
   if (currentState.phase === 'day_discuss' || currentState.phase === 'day_vote') {
     const mePub = currentState.players.find((p) => p.id === currentState!.myPlayerId);
-    const nextTarget = mePub?.pointingAt === targetId ? null : targetId;
+    if (!mePub?.alive) return;
+    const nextTarget = mePub.pointingAt === targetId ? null : targetId;
     socket.emit('point_player', { targetId: nextTarget });
     sound.playPoint();
   }
@@ -362,6 +416,8 @@ function renderUI() {
     elGameHud.classList.add('hidden');
     elReticle.classList.add('hidden');
     elGameoverModal.classList.add('hidden');
+    elEyelidOverlay.classList.remove('is-closed', 'is-peeking');
+    elStatusVignette.className = '';
     elWorldLayer.innerHTML = '';
     return;
   }
@@ -373,6 +429,8 @@ function renderUI() {
     elGameHud.classList.add('hidden');
     elReticle.classList.add('hidden');
     elGameoverModal.classList.add('hidden');
+    elEyelidOverlay.classList.remove('is-closed', 'is-peeking');
+    elStatusVignette.className = '';
     elWorldLayer.innerHTML = '';
     renderLobby();
     return;
@@ -380,8 +438,9 @@ function renderUI() {
 
   elLobbyScreen.classList.add('hidden');
   elGameHud.classList.remove('hidden');
-  elReticle.classList.remove('hidden');
+  elReticle.classList.toggle('hidden', Boolean(currentState.me?.eyesClosed));
 
+  renderEyelidsAndVignette();
   renderGameHud();
   renderPhaseBanner();
 
@@ -445,6 +504,19 @@ function renderLobby() {
     (btn as HTMLButtonElement).disabled = !isHost;
   });
 
+  // Rule toggles sync (Agrou + IRL Werewolf rules)
+  const syncToggle = (id: string, val: boolean) => {
+    const el = document.getElementById(id) as HTMLInputElement | null;
+    if (el) {
+      el.checked = Boolean(val);
+      el.disabled = !isHost;
+    }
+  };
+  syncToggle('toggle-two-step-lynch', s.settings.twoStepLynch);
+  syncToggle('toggle-last-words', s.settings.allowLastWords);
+  syncToggle('toggle-hide-dead-roles', s.settings.hideDeadRoles);
+  syncToggle('toggle-ghosts-watch-night', s.settings.ghostsWatchNight);
+
   // Preset deck buttons (dirty-checked!)
   const presetKey = `${s.settings.presetId}|${isHost}`;
   if (presetKey !== lastLobbyPresetKey) {
@@ -497,6 +569,56 @@ function renderLobby() {
       : `🔥 BẮT ĐẦU VÁN MA SÓI (${s.players.length} NGƯỜI)`;
 }
 
+function renderEyelidsAndVignette() {
+  if (!currentState) return;
+  const s = currentState;
+  const me = s.me;
+  const mePub = s.players.find((p) => p.id === s.myPlayerId);
+
+  const isClosed = Boolean(me?.eyesClosed);
+  const isPeeking = Boolean(me?.peekSlit && !isClosed);
+  elEyelidOverlay.classList.toggle('is-closed', isClosed);
+  elEyelidOverlay.classList.toggle('is-peeking', isPeeking);
+
+  if (isPeeking) {
+    elEyelidTitle.textContent = '👀 CÔ BÉ ĐANG HÉ MẮT NHÌN TRỘM!';
+    elEyelidSub.textContent = 'Cẩn thận đừng để Bầy Sói phát hiện ánh mắt của bạn...';
+  } else if (isClosed) {
+    if (mePub && !mePub.alive) {
+      elEyelidTitle.textContent = '👻 LINH HỒN NHẮM MẮT BAN ĐÊM';
+      elEyelidSub.textContent = 'Chế độ Nghiêm Túc đang bật • Dùng kênh 🕯️ Linh Hồn để trò chuyện';
+    } else if (me?.submittedAction) {
+      elEyelidTitle.textContent = '😴 ĐÃ XONG KỸ NĂNG — NHẮM MẮT NGỦ LẠI';
+      elEyelidSub.textContent = 'Đặt tay cố định, giữ im lặng và chờ bình minh lên...';
+    } else {
+      elEyelidTitle.textContent = '😴 ĐANG NHẮM MẮT NGỦ SAY...';
+      elEyelidSub.textContent = 'Cả làng giữ im lặng — các vai trò đêm đang hành động quanh lửa trại';
+    }
+  }
+
+  // Screen edge vignette mode (Ghost / Frozen / Execution / Dawn Night Death)
+  let vigMode = '';
+  if (s.phase === 'execution') {
+    vigMode = 'mode-execution';
+  } else if (s.phase === 'dawn' && s.nightVictims.length > 0) {
+    vigMode = 'mode-dawn-death';
+  } else if (me && !me.canRotateCamera && !me.eyesClosed) {
+    vigMode = 'mode-frozen';
+  } else if (mePub && !mePub.alive) {
+    vigMode = 'mode-ghost';
+  }
+  elStatusVignette.className = vigMode;
+
+  // Compact top lock status pill
+  const lockBanner = document.getElementById('hud-lock-banner')!;
+  if (me?.inputLockedReason) {
+    lockBanner.textContent = me.inputLockedReason;
+    lockBanner.classList.remove('hidden');
+  } else {
+    lockBanner.classList.add('hidden');
+  }
+}
+
 function renderGameHud() {
   if (!currentState) return;
   const s = currentState;
@@ -505,7 +627,7 @@ function renderGameHud() {
 
   // Top phase pill
   const phasePill = document.getElementById('hud-phase-pill')!;
-  const isNightLike = s.phase === 'night' || s.phase === 'role_reveal';
+  const isNightLike = s.phase === 'night' || s.phase === 'role_reveal' || s.phase === 'execution';
   phasePill.classList.toggle('is-night', isNightLike);
 
   const phaseLabels: Record<string, [string, string]> = {
@@ -513,7 +635,12 @@ function renderGameHud() {
     night: ['🌙', `ĐÊM THỨ ${s.round}`],
     dawn: ['🌅', `BÌNH MINH NGÀY ${s.round}`],
     day_discuss: ['☀️', `THẢO LUẬN NGÀY ${s.round}`],
-    day_vote: ['👉', `BỎ PHIẾU NGÀY ${s.round}`],
+    day_vote: ['👉', s.settings.twoStepLynch ? `BƯỚC 1: ĐỀ CỬ NGÀY ${s.round}` : `BỎ PHIẾU NGÀY ${s.round}`],
+    day_defense: ['🔦', `BƯỚC 2: BIỆN HỘ`],
+    day_verdict: ['⚖️', `CHỐT ÁN QUÁ BÁN (>50%)`],
+    last_words: ['🗣️', `DI NGÔN CUỐI CÙNG`],
+    execution: ['🪢', `HÀNH QUYẾT TREO CỔ`],
+    mayor_heir: ['👑', `TRAO LẠI VƯƠNG MIỆN`],
     hunter_revenge: ['🔫', 'PHÁT SÚNG CUỐI'],
     game_over: ['🏆', 'KẾT THÚC VÁN'],
   };
@@ -551,7 +678,7 @@ function renderGameHud() {
     }
     if (me.loverId) {
       const lv = s.players.find((pl) => pl.id === me.loverId);
-      if (lv) notes.push(`💘 Cặp Đôi cùng bạn: ${lv.name}`);
+      if (lv) notes.push(`💘 Cặp Đôi cùng bạn: ${lv.name} (không tự lộ vai, không chat đêm)`);
     }
     for (const n of me.secretNotes.slice(-3)) {
       notes.push(n);
@@ -567,11 +694,41 @@ function renderGameHud() {
       dayBtn.classList.add('hidden');
     }
 
-    // Chat channel tabs visibility
+    // Enforce Mic & Emote button locks visually!
+    const micBtn = document.getElementById('btn-mic-toggle') as HTMLButtonElement;
+    micBtn.disabled = !me.canPublicSpeak;
+    micBtn.classList.toggle('is-locked', !me.canPublicSpeak);
+    if (!me.canPublicSpeak) {
+      micBtn.textContent = !mePub?.alive ? '👻 Mic Khóa' : '🔇 Mic Khóa';
+      micBtn.className = 'comic-btn btn-sm btn-paper is-locked';
+    } else if (voice.isMuted()) {
+      micBtn.textContent = '🎙️ Mic Tắt';
+      micBtn.className = 'comic-btn btn-sm btn-paper';
+    }
+
+    const emoteBtn = document.getElementById('btn-emote-toggle') as HTMLButtonElement;
+    emoteBtn.disabled = !me.canEmote;
+    emoteBtn.classList.toggle('is-locked', !me.canEmote);
+    if (!me.canEmote) {
+      document.getElementById('emote-popover')!.classList.add('hidden');
+    }
+
+    // Chat channel tabs visibility & input lock hint
     const isPackWolf = getRole(me.roleId).wakesWithPack;
     document.getElementById('tab-wolf-chat')!.classList.toggle('hidden', !isPackWolf);
     const canDeadChat = !mePub?.alive || ['medium', 'ghost_hunter', 'spirit_wolf'].includes(me.roleId);
     document.getElementById('tab-dead-chat')!.classList.toggle('hidden', !canDeadChat);
+
+    const chatInp = document.getElementById('chat-input') as HTMLInputElement;
+    const lockedOnPublic = activeChatChannel === 'public' && !me.canPublicChat;
+    chatInp.disabled = lockedOnPublic;
+    chatInp.placeholder = lockedOnPublic
+      ? me.inputLockedReason || 'Kênh làng đang tạm khóa...'
+      : activeChatChannel === 'wolf'
+        ? '🐺 Thì thầm với Bầy Ma Sói...'
+        : activeChatChannel === 'dead'
+          ? '🕯️ Trò chuyện trong kênh Linh Hồn...'
+          : 'Nói với vòng lửa trại...';
   }
 
   // Quick seat glance bar (dirty-checked!)
@@ -594,8 +751,95 @@ function renderGameHud() {
     });
   }
 
+  renderHudVerdictStrip();
   renderHudActionStrip();
   renderChatMessages();
+}
+
+function renderHudVerdictStrip() {
+  const strip = document.getElementById('hud-verdict-strip')!;
+  const s = currentState;
+  const trial = s?.trial;
+  if (
+    !s ||
+    !trial ||
+    (s.phase !== 'day_defense' && s.phase !== 'day_verdict' && s.phase !== 'last_words' && s.phase !== 'execution')
+  ) {
+    strip.classList.add('hidden');
+    return;
+  }
+
+  const accused = s.players.find((p) => p.id === trial.accusedId);
+  const accusedName = accused?.name || 'Bị Cáo';
+  const isMeAccused = trial.accusedId === s.myPlayerId;
+  const mePub = s.players.find((p) => p.id === s.myPlayerId);
+  const canVoteVerdict = Boolean(mePub?.alive && !isMeAccused && s.phase === 'day_verdict' && s.me?.canPublicSpeak);
+
+  strip.classList.remove('hidden');
+
+  const stagePill = document.getElementById('verdict-stage-pill')!;
+  const titleEl = document.getElementById('verdict-title')!;
+  const subEl = document.getElementById('verdict-subtitle')!;
+  const meterWrap = document.getElementById('verdict-meter-wrap')!;
+  const meterFill = document.getElementById('verdict-meter-guilty') as HTMLElement;
+  const meterLabel = document.getElementById('verdict-meter-label')!;
+  const btnGuilty = document.getElementById('btn-verdict-guilty') as HTMLButtonElement;
+  const btnInnocent = document.getElementById('btn-verdict-innocent') as HTMLButtonElement;
+  const btnFinish = document.getElementById('btn-finish-defense') as HTMLButtonElement;
+
+  if (s.phase === 'day_defense') {
+    stagePill.className = 'faction-pill faction-neutral';
+    stagePill.textContent = '🔦 BƯỚC 2: BIỆN HỘ';
+    titleEl.textContent = isMeAccused ? 'Bạn đang đứng dưới ánh đèn biện hộ!' : `${accusedName} đang biện hộ`;
+    subEl.textContent = isMeAccused
+      ? 'Hãy dùng Mic hoặc Chat để thuyết phục cả làng bấm 👍 Tha Bổng cho bạn!'
+      : `Cả làng giữ trật tự lắng nghe ${accusedName} trình bày trước khi biểu quyết Quá Bán (>50%).`;
+    meterWrap.classList.add('hidden');
+    btnGuilty.classList.add('hidden');
+    btnInnocent.classList.add('hidden');
+    btnFinish.classList.toggle('hidden', !isMeAccused);
+    btnFinish.textContent = '⏭️ Xong Biện Hộ → Biểu Quyết';
+  } else if (s.phase === 'day_verdict') {
+    stagePill.className = 'faction-pill faction-werewolf';
+    stagePill.textContent = '⚖️ BIỂU QUYẾT QUÁ BÁN (>50%)';
+    titleEl.textContent = `Số phận của ${accusedName}`;
+    subEl.textContent = isMeAccused
+      ? 'Cả làng đang bỏ phiếu quyết định treo cổ hay tha bổng bạn...'
+      : `Luật Quá Bán: cần ít nhất ${trial.requiredMajority}/${trial.totalVoterWeight} phiếu 👎 Treo Cổ (>50%). Hòa hoặc ≤50% sẽ Tha Bổng!`;
+
+    const pct = trial.totalVoterWeight > 0 ? Math.min(100, (trial.guiltyWeight / trial.totalVoterWeight) * 100) : 0;
+    meterWrap.classList.remove('hidden');
+    meterFill.style.width = `${pct}%`;
+    meterLabel.innerHTML = `<span>👎 Treo Cổ: <strong>${trial.guiltyWeight}</strong> / cần ≥${trial.requiredMajority}</span><span>👍 Tha Bổng: <strong>${trial.innocentWeight}</strong></span>`;
+
+    btnGuilty.classList.toggle('hidden', !canVoteVerdict);
+    btnInnocent.classList.toggle('hidden', !canVoteVerdict);
+    btnGuilty.classList.toggle('is-picked', s.me?.verdictChoice === 'guilty');
+    btnInnocent.classList.toggle('is-picked', s.me?.verdictChoice === 'innocent');
+    btnFinish.classList.add('hidden');
+  } else if (s.phase === 'last_words') {
+    stagePill.className = 'faction-pill faction-werewolf';
+    stagePill.textContent = '🗣️ DI NGÔN CUỐI CÙNG';
+    titleEl.textContent = isMeAccused ? 'Lời trăn trối cuối cùng của bạn!' : `${accusedName} để lại Di ngôn`;
+    subEl.textContent = isMeAccused
+      ? 'Án treo cổ đã chốt! Hãy để lại lời nhắn cuối cùng cho ngôi làng trước khi lên giá treo cổ.'
+      : `Cả làng im lặng lắng nghe lời cuối của ${accusedName}...`;
+    meterWrap.classList.add('hidden');
+    btnGuilty.classList.add('hidden');
+    btnInnocent.classList.add('hidden');
+    btnFinish.classList.toggle('hidden', !isMeAccused);
+    btnFinish.textContent = '🪢 Xong Di Ngôn → Lên Đài';
+  } else {
+    // execution!
+    stagePill.className = 'faction-pill faction-werewolf';
+    stagePill.textContent = '🪢 HÀNH QUYẾT TREO CỔ';
+    titleEl.textContent = `Giá treo cổ dựng lên cho ${accusedName}!`;
+    subEl.textContent = 'Dây thừng đang siết chặt giữa vòng lửa trại...';
+    meterWrap.classList.add('hidden');
+    btnGuilty.classList.add('hidden');
+    btnInnocent.classList.add('hidden');
+    btnFinish.classList.add('hidden');
+  }
 }
 
 function renderHudActionStrip() {
@@ -608,7 +852,8 @@ function renderHudActionStrip() {
   }
 
   const isRevenge = s.phase === 'hunter_revenge' && s.revengeShooterId === s.myPlayerId;
-  const showStrip = (s.phase === 'night' && me.canActNow) || isRevenge;
+  const isMayorHeir = s.phase === 'mayor_heir' && s.mayorHeirPickerId === s.myPlayerId;
+  const showStrip = (s.phase === 'night' && me.canActNow && !me.eyesClosed) || isRevenge || isMayorHeir;
 
   if (!showStrip) {
     strip.classList.add('hidden');
@@ -620,17 +865,17 @@ function renderHudActionStrip() {
   const fm = FACTION_META[me.faction];
 
   const badge = document.getElementById('action-strip-role-badge')!;
-  badge.className = `faction-pill ${fm.cssClass}`;
-  badge.textContent = `${fm.icon} ${def.name}`;
+  badge.className = `faction-pill ${isMayorHeir ? 'faction-villager' : fm.cssClass}`;
+  badge.textContent = isMayorHeir ? '👑 TRAO VƯƠNG MIỆN' : `${fm.icon} ${def.name}`;
 
-  document.getElementById('action-strip-prompt')!.textContent = me.submittedAction
+  document.getElementById('action-strip-prompt')!.textContent = me.submittedAction && s.phase === 'night'
     ? '✓ Đã xác nhận hành động đêm nay! Đang chờ các vai trò khác...'
     : me.actionPrompt;
 
   // Sub-modes buttons (Witch Heal/Poison, Fire Wolf Bite/Burn, Taoist 3 charms, etc.)
   const subEl = document.getElementById('action-submodes')!;
   const subModes = me.availableSubModes || [];
-  if (subModes.length > 0 && !isRevenge) {
+  if (subModes.length > 0 && !isRevenge && !isMayorHeir) {
     if (!selectedSubModeId || !subModes.some((m) => m.id === selectedSubModeId)) {
       selectedSubModeId = subModes[0].id;
     }
@@ -654,26 +899,28 @@ function renderHudActionStrip() {
   }
 
   const activeSub = subModes.find((m) => m.id === selectedSubModeId);
-  const needed = isRevenge ? 1 : activeSub ? activeSub.targetCount : def.targetCount;
+  const needed = isRevenge || isMayorHeir ? 1 : activeSub ? activeSub.targetCount : def.targetCount;
   const allowSelf = activeSub?.canTargetSelf ?? def.canTargetSelf ?? false;
 
   const selfBtn = document.getElementById('btn-action-self') as HTMLButtonElement;
-  selfBtn.classList.toggle('hidden', !allowSelf || needed === 0 || me.submittedAction || isRevenge);
+  selfBtn.classList.toggle('hidden', !allowSelf || needed === 0 || me.submittedAction || isRevenge || isMayorHeir);
 
   const targetNames = selectedNightTargets
     .map((id) => s.players.find((p) => p.id === id)?.name || '')
     .filter(Boolean);
 
   document.getElementById('action-target-summary')!.textContent = isRevenge
-    ? 'Nhấp trực tiếp vào 1 người chơi quanh lửa trại để nổ súng kéo theo!'
-    : needed === 0
-      ? 'Kỹ năng không cần chọn mục tiêu — bấm Xác Nhận để kích hoạt!'
-      : targetNames.length > 0
-        ? `Đã chọn (${targetNames.length}/${needed}): ${targetNames.join(', ')}`
-        : `Nhấp trực tiếp vào ${needed} người chơi quanh đống lửa...`;
+    ? 'Nhấp trực tiếp vào 1 người còn sống quanh lửa trại để nổ súng kéo theo!'
+    : isMayorHeir
+      ? 'Nhấp trực tiếp vào 1 người còn sống để trao lại vương miện (không giải thích lý do)!'
+      : needed === 0
+        ? 'Kỹ năng không cần chọn mục tiêu — bấm Xác Nhận để kích hoạt!'
+        : targetNames.length > 0
+          ? `Đã chọn (${targetNames.length}/${needed}): ${targetNames.join(', ')}`
+          : `Nhấp trực tiếp vào ${needed} người chơi quanh đống lửa...`;
 
   const confirmBtn = document.getElementById('btn-action-confirm') as HTMLButtonElement;
-  confirmBtn.classList.toggle('hidden', isRevenge);
+  confirmBtn.classList.toggle('hidden', isRevenge || isMayorHeir);
   confirmBtn.disabled = me.submittedAction || (needed > 0 && selectedNightTargets.length < needed);
   confirmBtn.textContent = me.submittedAction ? '✓ Đã Gửi' : '✓ Xác Nhận Kỹ Năng';
 }
@@ -811,14 +1058,32 @@ function renderProjectedWorldTags(tags: ProjectedPlayerTag[]) {
     } else if (!p.alive && p.revealedRoleId) {
       const r = getRole(p.revealedRoleId);
       badgeHtml = `<span class="world-badge-pill ${FACTION_META[r.faction].cssClass}">${escapeHtml(r.name)}</span>`;
+    } else if (!p.alive && currentState.settings.hideDeadRoles) {
+      badgeHtml = `<span class="world-badge-pill">❓ Ẩn Vai</span>`;
     } else if (isPartner) {
       badgeHtml = `<span class="world-badge-pill faction-werewolf">🐺 Đồng Đội</span>`;
+    }
+
+    let statusPill = '';
+    if (currentState.trial?.accusedId === p.id) {
+      if (currentState.phase === 'execution') {
+        statusPill = `<span class="world-badge-pill faction-werewolf">🪢 Giá Treo</span>`;
+      } else if (currentState.phase === 'day_defense' || currentState.phase === 'last_words') {
+        statusPill = `<span class="world-badge-pill">🔦 Lên Đài</span>`;
+      }
+    } else if (currentState.phase === 'day_verdict' && p.verdictVote) {
+      statusPill =
+        p.verdictVote === 'guilty'
+          ? `<span class="world-badge-pill faction-werewolf">👎 Treo Cổ</span>`
+          : `<span class="world-badge-pill faction-villager">👍 Tha Bổng</span>`;
+    } else if (currentState.phase === 'night' && p.sleeping && p.alive) {
+      statusPill = `<span class="world-badge-pill">😴 Ngủ</span>`;
     }
 
     const voteBadge = p.voteCount > 0 ? `<span class="world-badge-pill faction-werewolf">${p.voteCount} phiếu</span>` : '';
     const waveHtml = p.speaking ? '<span class="voice-wave-dot"></span>' : '';
 
-    const htmlKey = `${showBubble ? bubble!.text : ''}|${p.name}|${p.alive}|${p.speaking}|${isSelected}|${badgeHtml}|${voteBadge}`;
+    const htmlKey = `${showBubble ? bubble!.text : ''}|${p.name}|${p.alive}|${p.speaking}|${isSelected}|${badgeHtml}|${statusPill}|${voteBadge}`;
     if (node.dataset.key !== htmlKey) {
       node.dataset.key = htmlKey;
       node.innerHTML = `
@@ -827,6 +1092,7 @@ function renderProjectedWorldTags(tags: ProjectedPlayerTag[]) {
           ${waveHtml}
           <span>${p.seatIndex + 1}. ${escapeHtml(p.name)}</span>
           ${badgeHtml}
+          ${statusPill}
           ${voteBadge}
         </div>
       `;
@@ -867,6 +1133,23 @@ function syncName() {
   myName = inputPlayerName.value.trim().slice(0, 18) || 'Thợ Săn Lửa';
   localStorage.setItem('lonewolf_name', myName);
 }
+
+function openRulesModal() {
+  sound.playClick();
+  elRulesModal.classList.remove('hidden');
+}
+
+function closeRulesModal() {
+  elRulesModal.classList.add('hidden');
+}
+
+document.getElementById('btn-open-rules-title')!.addEventListener('click', openRulesModal);
+document.getElementById('btn-lobby-rules')!.addEventListener('click', openRulesModal);
+document.getElementById('btn-hud-rules')!.addEventListener('click', openRulesModal);
+document.getElementById('btn-rules-close')!.addEventListener('click', closeRulesModal);
+elRulesModal.addEventListener('click', (e) => {
+  if (e.target === elRulesModal) closeRulesModal();
+});
 
 document.querySelectorAll('.map-preview-strip .map-chip').forEach((chip) => {
   chip.addEventListener('click', () => {
@@ -969,6 +1252,20 @@ document.querySelectorAll('#lobby-map-selector .map-option-card').forEach((btn) 
   });
 });
 
+// Lobby Rule Toggles (Host editable, live synced)
+const bindRuleToggle = (id: string, key: 'twoStepLynch' | 'allowLastWords' | 'hideDeadRoles' | 'ghostsWatchNight') => {
+  const el = document.getElementById(id) as HTMLInputElement | null;
+  if (!el) return;
+  el.addEventListener('change', () => {
+    socket.emit('update_settings', { [key]: el.checked });
+    sound.playClick();
+  });
+};
+bindRuleToggle('toggle-two-step-lynch', 'twoStepLynch');
+bindRuleToggle('toggle-last-words', 'allowLastWords');
+bindRuleToggle('toggle-hide-dead-roles', 'hideDeadRoles');
+bindRuleToggle('toggle-ghosts-watch-night', 'ghostsWatchNight');
+
 document.getElementById('btn-open-deck-builder')!.addEventListener('click', () => {
   if (!currentState) return;
   const n = Math.max(4, currentState.players.length);
@@ -993,6 +1290,20 @@ document.getElementById('btn-start-game')!.addEventListener('click', () => {
   socket.emit('start_game', (res: { ok: boolean; error?: string }) => {
     if (!res.ok && res.error) alert(res.error);
   });
+});
+
+// 2-Step Trial Verdict & Defense buttons
+document.getElementById('btn-verdict-guilty')!.addEventListener('click', () => {
+  socket.emit('verdict_vote', { choice: 'guilty' });
+  sound.playVerdictVote(true);
+});
+document.getElementById('btn-verdict-innocent')!.addEventListener('click', () => {
+  socket.emit('verdict_vote', { choice: 'innocent' });
+  sound.playVerdictVote(false);
+});
+document.getElementById('btn-finish-defense')!.addEventListener('click', () => {
+  socket.emit('finish_defense');
+  sound.playClick();
 });
 
 // In-Game HUD controls
@@ -1048,6 +1359,7 @@ document.getElementById('btn-day-ability')!.addEventListener('click', () => {
 });
 
 document.getElementById('btn-mic-toggle')!.addEventListener('click', async () => {
+  if (currentState?.me && !currentState.me.canPublicSpeak) return;
   if (voice.isMuted()) {
     const ok = await voice.enableMic();
     if (ok && currentState) {
@@ -1061,12 +1373,14 @@ document.getElementById('btn-mic-toggle')!.addEventListener('click', async () =>
 
 const emotePop = document.getElementById('emote-popover')!;
 document.getElementById('btn-emote-toggle')!.addEventListener('click', () => {
+  if (currentState?.me && !currentState.me.canEmote) return;
   emotePop.classList.toggle('hidden');
   document.getElementById('chat-drawer')!.classList.add('hidden');
 });
 
 emotePop.querySelectorAll('button[data-emote]').forEach((btn) => {
   btn.addEventListener('click', () => {
+    if (currentState?.me && !currentState.me.canEmote) return;
     const emote = (btn as HTMLElement).dataset.emote as EmoteType;
     socket.emit('send_emote', { emote });
     emotePop.classList.add('hidden');
@@ -1081,17 +1395,17 @@ document.getElementById('btn-chat-toggle')!.addEventListener('click', () => {
   if (!chatDrawer.classList.contains('hidden')) {
     unreadChatCount = 0;
     renderChatMessages();
-    (document.getElementById('chat-input') as HTMLInputElement).focus();
+    const inp = document.getElementById('chat-input') as HTMLInputElement;
+    if (!inp.disabled) inp.focus();
   }
 });
 document.getElementById('btn-chat-close')!.addEventListener('click', () => chatDrawer.classList.add('hidden'));
 
 document.querySelectorAll('#chat-channel-tabs .ch-tab').forEach((tab) => {
   tab.addEventListener('click', () => {
-    activeChatChannel = (tab as HTMLElement).dataset.channel as 'public' | 'wolf' | 'dead';
-    document.querySelectorAll('#chat-channel-tabs .ch-tab').forEach((t) => t.classList.remove('active'));
-    tab.classList.add('active');
-    renderChatMessages();
+    const ch = (tab as HTMLElement).dataset.channel as 'public' | 'wolf' | 'dead';
+    setChatChannelUI(ch);
+    renderGameHud();
   });
 });
 
@@ -1100,7 +1414,11 @@ document.getElementById('chat-form')!.addEventListener('submit', (e) => {
   const inp = document.getElementById('chat-input') as HTMLInputElement;
   const text = inp.value.trim();
   if (!text) return;
-  socket.emit('send_chat', { text, channel: activeChatChannel });
+  socket.emit('send_chat', { text, channel: activeChatChannel }, (res?: { ok: boolean; error?: string }) => {
+    if (res && !res.ok && res.error) {
+      inp.placeholder = res.error;
+    }
+  });
   inp.value = '';
 });
 
@@ -1115,6 +1433,10 @@ document.getElementById('btn-gameover-codex')!.addEventListener('click', () => c
 window.addEventListener('keydown', (e) => {
   const tag = (e.target as HTMLElement)?.tagName;
   if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+  if (e.code === 'Escape' && !elRulesModal.classList.contains('hidden')) {
+    closeRulesModal();
+    return;
+  }
   if (!currentState || currentState.phase === 'lobby') return;
 
   if (e.code === 'KeyC' || e.code === 'Tab') {
@@ -1124,6 +1446,7 @@ window.addEventListener('keydown', (e) => {
     if (codexModal.isOpen()) codexModal.close();
     else codexModal.open();
   } else if (e.code === 'KeyE') {
+    if (currentState.me && !currentState.me.canEmote) return;
     emotePop.classList.toggle('hidden');
   } else if (e.code === 'KeyT') {
     chatDrawer.classList.toggle('hidden');

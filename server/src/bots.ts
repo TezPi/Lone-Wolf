@@ -17,6 +17,9 @@ export class BotDirector {
     clearInterval(this.tickTimer);
   }
 
+  private defenseSpokenKey = '';
+  private lastWordsSpokenKey = '';
+
   private tick() {
     const e = this.engine;
     if (e.phase === 'lobby' || e.phase === 'game_over') return;
@@ -30,10 +33,16 @@ export class BotDirector {
     const bots = e.players.filter((p) => p.isBot);
     const alivePlayers = e.players.filter((p) => p.alive);
 
-    // 1. Lightweight 3D head-look & ambient eye contact (40-byte peer_look, zero full-state broadcast!)
+    // 1. Lightweight 3D head-look & ambient eye contact ONLY during open day phases (never leak night wake!)
+    const canAmbientLook =
+      e.phase === 'day_discuss' ||
+      e.phase === 'day_vote' ||
+      e.phase === 'day_defense' ||
+      e.phase === 'day_verdict' ||
+      e.phase === 'dawn';
     for (const bot of bots) {
       if (!bot.alive) continue;
-      if (Math.random() < 0.35) {
+      if (canAmbientLook && bot.frozenUntilRound < e.round && Math.random() < 0.35) {
         bot.lookYaw = (Math.random() - 0.5) * 1.9;
         bot.lookPitch = (Math.random() - 0.5) * 0.24;
         e.emitPeerLook(bot.id, bot.lookYaw, bot.lookPitch);
@@ -57,7 +66,9 @@ export class BotDirector {
 
     // 3. DAY DISCUSSION: Bots debate in Vietnamese, point fingers, and emote!
     if (e.phase === 'day_discuss') {
-      const speakers = bots.filter((b) => b.alive && (this.speakCooldowns.get(b.id) || 0) < Date.now());
+      const speakers = bots.filter(
+        (b) => b.alive && b.frozenUntilRound < e.round && (this.speakCooldowns.get(b.id) || 0) < Date.now()
+      );
       if (speakers.length > 0 && Math.random() < 0.45) {
         const bot = speakers[Math.floor(Math.random() * speakers.length)];
         this.botSpeakAndReact(bot, alivePlayers);
@@ -65,7 +76,7 @@ export class BotDirector {
 
       // Day abilities (Jailer, Exposer, Herald, etc.)
       for (const bot of bots) {
-        if (!bot.alive || bot.hasUsedDayActionToday) continue;
+        if (!bot.alive || bot.hasUsedDayActionToday || bot.frozenUntilRound >= e.round) continue;
         if (bot.roleId === 'jailer' && Math.random() < 0.2) {
           const candidates = alivePlayers.filter((p) => p.id !== bot.id);
           if (candidates.length > 0) {
@@ -82,22 +93,114 @@ export class BotDirector {
       }
     }
 
-    // 4. DAY VOTE: Bots physically point their 3D arm and vote!
+    // 4. DAY VOTE (Step 1 — Nomination): Bots physically point their 3D arm and vote!
     if (e.phase === 'day_vote') {
       for (const bot of bots) {
-        if (!bot.alive || bot.dayVoteTarget !== null) continue;
-        if (Math.random() > 0.45) continue;
+        if (!bot.alive || bot.dayVoteTarget !== null || bot.frozenUntilRound >= e.round) continue;
+        if (Math.random() > 0.48) continue;
         const target = this.pickVoteTarget(bot, alivePlayers);
         if (target) {
           e.pointOrVote(bot.id, target.id);
           if (Math.random() < 0.35) {
-            this.makeBotTalk(bot, `Tôi chỉ tay bỏ phiếu treo cổ ${target.name}!`, 'suspicious');
+            this.makeBotTalk(bot, `Tôi chỉ tay đề cử ${target.name} lên đài biện hộ!`, 'suspicious');
           }
         }
       }
     }
 
-    // 5. HUNTER REVENGE SHOT
+    // 5. DAY DEFENSE (Step 2A — Spotlight Defense): Accused bot pleads its case then wraps up!
+    if (e.phase === 'day_defense' && e.trial) {
+      const accused = e.getPlayer(e.trial.accusedId);
+      const defKey = `${e.round}_${e.trial.accusedId}`;
+      if (accused && accused.isBot) {
+        if (this.defenseSpokenKey !== defKey) {
+          this.defenseSpokenKey = defKey;
+          const defenseLines =
+            accused.faction === 'werewolf'
+              ? [
+                  'Khoan đã mọi người! Tôi thật sự là phe Dân, treo nhầm tôi là đêm nay Sói áp đảo đó!',
+                  'Ánh mắt tôi chỉ nhìn quanh quan sát thôi chứ tôi đâu có làm gì mờ ám đâu!',
+                  'Tôi vô tội! Hãy tha bổng cho tôi một lượt, tôi sẽ giúp làng soi ra Sói thật!',
+                ]
+              : accused.roleId === 'fool' || accused.roleId === 'angel'
+                ? [
+                    'Ôi dào, mọi người cứ treo cổ tôi thử xem, tôi chẳng sợ đâu haha!',
+                    'Thích thì cứ bấm Treo Cổ đi, xem cả làng có hối hận không nhé!',
+                  ]
+                : [
+                    'Mọi người nghe tôi giải thích! Tôi là Dân Làng thật, đừng để bầy Sói dắt mũi!',
+                    'Nếu treo tôi hôm nay phe Dân sẽ mất đi một lá phiếu rất quan trọng đó!',
+                    'Xin hãy bấm Tha Bổng cho tôi, đêm qua tôi ngủ rất yên chứ không hề thức dậy!',
+                  ];
+          const line = defenseLines[Math.floor(Math.random() * defenseLines.length)];
+          this.makeBotTalk(accused, line, 'gasp');
+        } else if (Math.random() < 0.45) {
+          e.finishDefenseEarly(accused.id);
+        }
+      }
+    }
+
+    // 6. DAY VERDICT (Step 2B — Strict >50% Majority Vote): Bots cast Guilty vs Innocent!
+    if (e.phase === 'day_verdict' && e.trial) {
+      const accused = e.getPlayer(e.trial.accusedId);
+      for (const bot of bots) {
+        if (!bot.alive || bot.id === e.trial.accusedId || bot.verdictVote !== null) continue;
+        if (bot.frozenUntilRound >= e.round || bot.charmedNoVoteDay === e.round) continue;
+        if (Math.random() > 0.58) continue;
+
+        let voteGuilty = Math.random() < 0.64;
+        if (accused) {
+          if (bot.faction === 'werewolf') {
+            voteGuilty = accused.faction !== 'werewolf' ? Math.random() < 0.85 : Math.random() < 0.12;
+          } else if (accused.revealedFaction === 'werewolf') {
+            voteGuilty = true;
+          } else if (accused.revealedFaction === 'villager') {
+            voteGuilty = false;
+          } else if (bot.loverId === accused.id) {
+            voteGuilty = false;
+          }
+        }
+        e.submitVerdictVote(bot.id, voteGuilty ? 'guilty' : 'innocent');
+      }
+    }
+
+    // 7. LAST WORDS: Condemned bot leaves dramatic parting words then enters gallows execution!
+    if (e.phase === 'last_words' && e.trial) {
+      const condemned = e.getPlayer(e.trial.accusedId);
+      const lwKey = `${e.round}_${e.trial.accusedId}`;
+      if (condemned && condemned.isBot) {
+        if (this.lastWordsSpokenKey !== lwKey) {
+          this.lastWordsSpokenKey = lwKey;
+          const lines =
+            condemned.faction === 'werewolf'
+              ? [
+                  'Hừ... các ngươi bắt được ta, nhưng đồng bọn của ta vẫn đang ngồi ngay bên đống lửa này!',
+                  'Bầy Sói sẽ không bỏ qua cho ngôi làng này đâu... hẹn gặp lại trong ác mộng!',
+                ]
+              : [
+                  'Các người đã mắc mưu bầy Sói rồi! Hãy nhìn kỹ những kẻ vừa bấm Treo Cổ tôi!',
+                  'Tôi ra đi thanh thản... mong Tiên Tri và Bảo Vệ cứu lấy ngôi làng này!',
+                ];
+          this.makeBotTalk(condemned, lines[Math.floor(Math.random() * lines.length)], 'shrug');
+        } else if (Math.random() < 0.55) {
+          e.finishDefenseEarly(condemned.id);
+        }
+      }
+    }
+
+    // 8. MAYOR / SHERIFF SILENT HEIR SUCCESSION
+    if (e.phase === 'mayor_heir' && e.mayorHeirPickerId) {
+      const picker = e.getPlayer(e.mayorHeirPickerId);
+      if (picker && picker.isBot && Math.random() < 0.65) {
+        const candidates = alivePlayers.filter((p) => p.id !== picker.id);
+        if (candidates.length > 0) {
+          const pick = candidates[Math.floor(Math.random() * candidates.length)];
+          e.submitMayorHeir(picker.id, pick.id);
+        }
+      }
+    }
+
+    // 9. HUNTER REVENGE SHOT
     if (e.phase === 'hunter_revenge' && e.revengeShooterId) {
       const shooter = e.getPlayer(e.revengeShooterId);
       if (shooter && shooter.isBot && Math.random() < 0.55) {

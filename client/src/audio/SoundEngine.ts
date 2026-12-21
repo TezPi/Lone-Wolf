@@ -168,6 +168,49 @@ export class SoundEngine {
     this.playTone(115, 78, 0.55, 'sawtooth', 0.22);
   }
 
+  public playSleepChime() {
+    // Cozy quiet night hush when eyelids close
+    this.playTone(329.63, 293.66, 0.42, 'sine', 0.09, 0);
+    this.playTone(246.94, 196.0, 0.65, 'sine', 0.08, 0.24);
+  }
+
+  public playVerdictVote(guilty: boolean) {
+    if (guilty) {
+      this.playTone(190, 95, 0.11, 'square', 0.14, 0);
+    } else {
+      this.playTone(520, 740, 0.13, 'triangle', 0.11, 0);
+    }
+  }
+
+  public playCrownChime() {
+    this.playTone(523.25, 523.25, 0.18, 'triangle', 0.13, 0);
+    this.playTone(659.25, 659.25, 0.18, 'triangle', 0.13, 0.11);
+    this.playTone(783.99, 783.99, 0.42, 'triangle', 0.15, 0.22);
+  }
+
+  public playNightSlash() {
+    if (this.muted || !this.ctx) return;
+    // Dramatic crimson claw slash + low impact at Dawn
+    this.playTone(760, 120, 0.22, 'sawtooth', 0.18, 0);
+    this.playTone(540, 88, 0.26, 'sawtooth', 0.16, 0.11);
+    this.playTone(110, 42, 0.5, 'triangle', 0.24, 0.16);
+  }
+
+  public playExecutionSequence() {
+    if (this.muted || !this.ctx) return;
+    // Suspenseful low wooden drumbeats -> tense rope creak -> dramatic gallows drop thud!
+    const beatTimes = [0, 0.28, 0.56, 0.82, 1.05, 1.24, 1.4];
+    for (const d of beatTimes) {
+      this.playTone(135, 62, 0.09, 'triangle', 0.15, d);
+    }
+    // Rope tension creak
+    this.playTone(220, 310, 0.35, 'sawtooth', 0.08, 1.55);
+    this.playTone(290, 180, 0.25, 'sawtooth', 0.08, 1.88);
+    // Heavy dramatic drop thud + eerie bell toll
+    this.playTone(115, 38, 0.42, 'square', 0.24, 2.15);
+    this.playTone(196, 185, 1.2, 'sine', 0.14, 2.25);
+  }
+
   private playTone(
     freqStart: number,
     freqEnd: number,

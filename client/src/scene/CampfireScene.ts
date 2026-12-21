@@ -13,6 +13,8 @@ import {
   buildLowPolyAvatar,
   disposeObject3D,
   syncDiegeticStatuses,
+  toonMat,
+  withOutline,
 } from './AvatarBuilder';
 import {
   buildCampfireMap,
@@ -59,6 +61,17 @@ export class CampfireScene {
   private fpHands: FirstPersonHandsRig | null = null;
   private fpAvatarKey = '';
   private activeVfx: ActiveVfx[] = [];
+
+  // Reusable 3D Trial Spotlight & Low-Poly Wooden Gallows Rig (zero shadow pass!)
+  private trialRigGroup: THREE.Group;
+  private spotlightCone: THREE.Mesh;
+  private spotlightConeMat: THREE.MeshBasicMaterial;
+  private spotlightPoint: THREE.PointLight;
+  private gallowsGroup: THREE.Group;
+  private gallowsRopePivot: THREE.Group;
+  private executionElapsed = 0;
+  private executionDropBurstFired = false;
+  private lastTrialFocusKey = '';
 
   private state: GameStateSnapshot | null = null;
   private hoveredPlayerId: string | null = null;
@@ -126,8 +139,88 @@ export class CampfireScene {
     rebuildSeatStumps(this.mapHandles.seatsGroup, 8, this.currentMapId);
     this.seatCountRendered = 8;
 
+    // Build reusable 3D Trial Spotlight & Gallows Rig (hidden until day_defense / execution!)
+    const builtRig = this.buildTrialAndGallowsRig();
+    this.trialRigGroup = builtRig.root;
+    this.spotlightCone = builtRig.spotlightCone;
+    this.spotlightConeMat = builtRig.spotlightConeMat;
+    this.spotlightPoint = builtRig.spotlightPoint;
+    this.gallowsGroup = builtRig.gallowsGroup;
+    this.gallowsRopePivot = builtRig.gallowsRopePivot;
+    this.scene.add(this.trialRigGroup);
+
     this.bindEvents();
     this.animate();
+  }
+
+  private buildTrialAndGallowsRig() {
+    const root = new THREE.Group();
+    root.visible = false;
+
+    // Dramatic translucent volumetric overhead spotlight cone
+    const spotlightConeMat = new THREE.MeshBasicMaterial({
+      color: 0xffd166,
+      transparent: true,
+      opacity: 0.16,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    });
+    const spotlightCone = new THREE.Mesh(new THREE.ConeGeometry(1.55, 5.2, 12, 1, true), spotlightConeMat);
+    spotlightCone.position.set(0, 2.6, 0);
+    root.add(spotlightCone);
+
+    const spotlightPoint = new THREE.PointLight(0xffd166, 3.6, 8);
+    spotlightPoint.position.set(0, 3.5, 0.35);
+    root.add(spotlightPoint);
+
+    // Low-poly Indie-Comic Wooden Gallows Post + Beam + Swaying Rope!
+    const gallowsGroup = new THREE.Group();
+    const timberMat = toonMat('#5e3d26', { roughness: 0.88 });
+    const ropeMat = toonMat('#d4b072', { roughness: 0.92 });
+
+    // Thick base plinth
+    const plinth = withOutline(new THREE.Mesh(new THREE.BoxGeometry(1.4, 0.18, 1.3), timberMat), 1.04);
+    plinth.position.set(0, 0.09, -0.42);
+    gallowsGroup.add(plinth);
+
+    // Upright timber post behind the stump
+    const upright = withOutline(new THREE.Mesh(new THREE.BoxGeometry(0.24, 3.85, 0.24), timberMat), 1.05);
+    upright.position.set(0, 1.92, -0.78);
+    gallowsGroup.add(upright);
+
+    // Overhanging horizontal beam stretching above the condemned seat
+    const crossbar = withOutline(new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.22, 1.35), timberMat), 1.05);
+    crossbar.position.set(0, 3.74, -0.25);
+    gallowsGroup.add(crossbar);
+
+    // Angled diagonal wooden brace
+    const brace = withOutline(new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.82, 0.14), timberMat), 1.06);
+    brace.position.set(0, 3.38, -0.52);
+    brace.rotation.x = Math.PI / 4;
+    gallowsGroup.add(brace);
+
+    // Hanging braided rope + knot loop attached to overhang tip
+    const gallowsRopePivot = new THREE.Group();
+    gallowsRopePivot.position.set(0, 3.64, 0.04);
+
+    const ropeLine = withOutline(new THREE.Mesh(new THREE.CylinderGeometry(0.036, 0.036, 1.25, 6), ropeMat), 1.08);
+    ropeLine.position.y = -0.62;
+    gallowsRopePivot.add(ropeLine);
+
+    const ropeKnot = withOutline(new THREE.Mesh(new THREE.CylinderGeometry(0.068, 0.068, 0.18, 6), ropeMat), 1.08);
+    ropeKnot.position.y = -1.2;
+    gallowsRopePivot.add(ropeKnot);
+
+    const nooseLoop = new THREE.Mesh(new THREE.TorusGeometry(0.18, 0.034, 5, 10), ropeMat);
+    nooseLoop.position.y = -1.36;
+    gallowsRopePivot.add(nooseLoop);
+
+    gallowsGroup.add(gallowsRopePivot);
+    gallowsGroup.visible = false;
+    root.add(gallowsGroup);
+
+    return { root, spotlightCone, spotlightConeMat, spotlightPoint, gallowsGroup, gallowsRopePivot };
   }
 
   public dispose() {
@@ -182,7 +275,26 @@ export class CampfireScene {
   }
 
   public syncState(snapshot: GameStateSnapshot) {
+    const prevPhase = this.state?.phase;
     this.state = snapshot;
+
+    // Reset execution animation clock & gently pan camera toward accused on defense/execution!
+    if (snapshot.phase === 'execution' && prevPhase !== 'execution') {
+      this.executionElapsed = 0;
+      this.executionDropBurstFired = false;
+    }
+    if (
+      snapshot.trial &&
+      (snapshot.phase === 'day_defense' || snapshot.phase === 'last_words' || snapshot.phase === 'execution')
+    ) {
+      const fKey = `${snapshot.phase}|${snapshot.round}|${snapshot.trial.accusedId}`;
+      if (fKey !== this.lastTrialFocusKey) {
+        this.lastTrialFocusKey = fKey;
+        if (snapshot.trial.accusedId !== snapshot.myPlayerId) {
+          this.lookAtSeat(snapshot.trial.accusedId);
+        }
+      }
+    }
 
     // Update map if changed
     if (snapshot.settings.mapId !== this.currentMapId) {
@@ -326,6 +438,26 @@ export class CampfireScene {
       case 'reveal_flash':
         this.activeVfx.push(spawnDiegeticVfx(this.scene, 'burst', end, end, 0xf5c542, 1.1));
         break;
+      case 'night_death_slash': {
+        // Dramatic crimson claw slash & spectral burst over Dawn night victim!
+        const slashA = end.clone().add(new THREE.Vector3(-0.55, 0.5, 0));
+        const slashB = end.clone().add(new THREE.Vector3(0.55, -0.45, 0));
+        const slashC = end.clone().add(new THREE.Vector3(0.55, 0.5, 0));
+        const slashD = end.clone().add(new THREE.Vector3(-0.55, -0.45, 0));
+        this.activeVfx.push(spawnDiegeticVfx(this.scene, 'beam', slashA, slashB, 0xd9383a, 0.65));
+        this.activeVfx.push(spawnDiegeticVfx(this.scene, 'beam', slashC, slashD, 0xff5a5f, 0.65));
+        this.activeVfx.push(spawnDiegeticVfx(this.scene, 'burst', end, end, 0xd9383a, 1.25));
+        break;
+      }
+      case 'gallows_hang':
+        this.executionElapsed = 0;
+        this.executionDropBurstFired = false;
+        this.activeVfx.push(spawnDiegeticVfx(this.scene, 'burst', end, end, 0xd9383a, 0.8));
+        break;
+      case 'crown_pass':
+        this.activeVfx.push(spawnDiegeticVfx(this.scene, 'projectile', start, end, 0xf5c542, 0.95));
+        this.activeVfx.push(spawnDiegeticVfx(this.scene, 'burst', end, end, 0xf5c542, 1.0));
+        break;
       default:
         break;
     }
@@ -368,8 +500,11 @@ export class CampfireScene {
         this.lastPointerX = e.clientX;
         this.lastPointerY = e.clientY;
 
-        this.targetRelYaw = THREE.MathUtils.clamp(this.targetRelYaw - dx * 0.0046, -2.15, 2.15);
-        this.targetRelPitch = THREE.MathUtils.clamp(this.targetRelPitch - dy * 0.0038, -0.46, 0.65);
+        const canRotate = this.state?.me ? this.state.me.canRotateCamera : true;
+        if (canRotate) {
+          this.targetRelYaw = THREE.MathUtils.clamp(this.targetRelYaw - dx * 0.0046, -2.15, 2.15);
+          this.targetRelPitch = THREE.MathUtils.clamp(this.targetRelPitch - dy * 0.0038, -0.46, 0.65);
+        }
       } else {
         this.updateHoverRaycast();
       }
@@ -407,7 +542,7 @@ export class CampfireScene {
   };
 
   private updateHoverRaycast() {
-    if (!this.state || this.state.phase === 'lobby') {
+    if (!this.state || this.state.phase === 'lobby' || this.state.me?.eyesClosed) {
       if (this.hoveredPlayerId !== null) {
         this.hoveredPlayerId = null;
         this.callbacks.onHoverPlayer(null);
@@ -444,19 +579,28 @@ export class CampfireScene {
     const dt = Math.min(0.05, this.clock.getDelta());
     const elapsed = this.clock.elapsedTime;
 
-    // Keyboard head-panning
+    const canRotate = this.state?.me ? this.state.me.canRotateCamera : true;
+    const myEyesClosed = Boolean(this.state?.me?.eyesClosed);
+
+    // Keyboard head-panning (locked when frozen/jailed/sleeping!)
     const turnSpeed = 1.9;
-    if (this.keysDown.has('ArrowLeft') || this.keysDown.has('KeyA')) {
-      this.targetRelYaw = THREE.MathUtils.clamp(this.targetRelYaw + turnSpeed * dt, -2.15, 2.15);
-    }
-    if (this.keysDown.has('ArrowRight') || this.keysDown.has('KeyD')) {
-      this.targetRelYaw = THREE.MathUtils.clamp(this.targetRelYaw - turnSpeed * dt, -2.15, 2.15);
-    }
-    if (this.keysDown.has('ArrowUp') || this.keysDown.has('KeyW')) {
-      this.targetRelPitch = THREE.MathUtils.clamp(this.targetRelPitch + 1.2 * dt, -0.46, 0.65);
-    }
-    if (this.keysDown.has('ArrowDown') || this.keysDown.has('KeyS')) {
-      this.targetRelPitch = THREE.MathUtils.clamp(this.targetRelPitch - 1.2 * dt, -0.46, 0.65);
+    if (canRotate) {
+      if (this.keysDown.has('ArrowLeft') || this.keysDown.has('KeyA')) {
+        this.targetRelYaw = THREE.MathUtils.clamp(this.targetRelYaw + turnSpeed * dt, -2.15, 2.15);
+      }
+      if (this.keysDown.has('ArrowRight') || this.keysDown.has('KeyD')) {
+        this.targetRelYaw = THREE.MathUtils.clamp(this.targetRelYaw - turnSpeed * dt, -2.15, 2.15);
+      }
+      if (this.keysDown.has('ArrowUp') || this.keysDown.has('KeyW')) {
+        this.targetRelPitch = THREE.MathUtils.clamp(this.targetRelPitch + 1.2 * dt, -0.46, 0.65);
+      }
+      if (this.keysDown.has('ArrowDown') || this.keysDown.has('KeyS')) {
+        this.targetRelPitch = THREE.MathUtils.clamp(this.targetRelPitch - 1.2 * dt, -0.46, 0.65);
+      }
+    } else if (myEyesClosed) {
+      // Respectful sleeping posture: bow first-person gaze gently downward toward campfire!
+      this.targetRelYaw += (0 - this.targetRelYaw) * Math.min(1, dt * 4);
+      this.targetRelPitch += (-0.28 - this.targetRelPitch) * Math.min(1, dt * 4);
     }
 
     this.relYaw += (this.targetRelYaw - this.relYaw) * Math.min(1, dt * 11);
@@ -465,13 +609,17 @@ export class CampfireScene {
     // Smooth Day / Night sky & lighting transition
     const phase = this.state?.phase || 'lobby';
     const targetDay =
-      phase === 'day_discuss' || phase === 'day_vote'
+      phase === 'day_discuss' || phase === 'day_vote' || phase === 'day_verdict'
         ? 0.82
-        : phase === 'dawn'
-          ? 0.62
-          : phase === 'lobby'
-            ? 0.12
-            : 0.04;
+        : phase === 'day_defense' || phase === 'last_words' || phase === 'mayor_heir'
+          ? 0.56
+          : phase === 'execution'
+            ? 0.24
+            : phase === 'dawn'
+              ? 0.62
+              : phase === 'lobby'
+                ? 0.12
+                : 0.04;
     this.dayFactor += (targetDay - this.dayFactor) * Math.min(1, dt * 1.6);
 
     this.tmpSkyCol.copy(this.mapHandles.skyColorNight).lerp(this.mapHandles.skyColorDay, this.dayFactor);
@@ -491,6 +639,61 @@ export class CampfireScene {
       Boolean(this.state?.atmosphere.bloodMoon)
     );
 
+    // Update 3D Trial Overhead Spotlight & Low-Poly Wooden Gallows!
+    let hangProgress = 0;
+    const trialAccusedId = this.state?.trial?.accusedId || null;
+    const showTrialRig = Boolean(
+      this.state &&
+        trialAccusedId &&
+        (phase === 'day_defense' || phase === 'day_verdict' || phase === 'last_words' || phase === 'execution')
+    );
+
+    if (showTrialRig && this.state && trialAccusedId) {
+      const accused = this.state.players.find((p) => p.id === trialAccusedId);
+      if (accused) {
+        const total = Math.max(4, this.state.players.length);
+        const seatPos = this.getSeatWorldPos(accused.seatIndex, total);
+        this.trialRigGroup.visible = true;
+        this.trialRigGroup.position.copy(seatPos);
+        this.trialRigGroup.lookAt(0, 0, 0);
+
+        const isExec = phase === 'execution';
+        const isLastWords = phase === 'last_words';
+        const spotColor = isExec ? 0xd9383a : isLastWords ? 0xff7a22 : 0xffd166;
+        this.spotlightConeMat.color.setHex(spotColor);
+        this.spotlightConeMat.opacity = isExec
+          ? 0.22 + Math.sin(elapsed * 8) * 0.04
+          : 0.14 + Math.sin(elapsed * 3.5) * 0.03;
+        this.spotlightPoint.color.setHex(spotColor);
+        this.spotlightPoint.intensity = isExec ? 4.8 : 3.4;
+
+        if (isExec) {
+          this.executionElapsed += dt;
+          hangProgress = THREE.MathUtils.clamp((this.executionElapsed - 0.85) / 3.4, 0, 1);
+          this.gallowsGroup.visible = true;
+          const rise = THREE.MathUtils.smoothstep(this.executionElapsed, 0, 0.85);
+          this.gallowsGroup.position.y = THREE.MathUtils.lerp(-3.8, 0, rise);
+          const swayAmp = hangProgress > 0.45 ? 0.12 : 0.03;
+          this.gallowsRopePivot.rotation.z = Math.sin(elapsed * 4.2) * swayAmp;
+
+          // Dramatic ghostly soul-burst at the exact drop moment!
+          if (hangProgress >= 0.65 && !this.executionDropBurstFired) {
+            this.executionDropBurstFired = true;
+            const burstPos = seatPos.clone().setY(2.2);
+            this.activeVfx.push(spawnDiegeticVfx(this.scene, 'burst', burstPos, burstPos, 0xd9383a, 1.3));
+            this.activeVfx.push(spawnDiegeticVfx(this.scene, 'burst', burstPos, burstPos, 0x7df9ff, 1.4));
+          }
+        } else {
+          this.gallowsGroup.visible = false;
+        }
+      } else {
+        this.trialRigGroup.visible = false;
+      }
+    } else {
+      this.trialRigGroup.visible = false;
+      this.gallowsGroup.visible = false;
+    }
+
     // Position Camera: Lobby Showcase Orbit vs First-Person Seated POV!
     const isLobby = !this.state || this.state.phase === 'lobby';
     if (isLobby) {
@@ -504,23 +707,28 @@ export class CampfireScene {
       if (me) {
         const seatPos = this.getSeatWorldPos(me.seatIndex, total);
         this.tmpInward.copy(seatPos).normalize().multiplyScalar(-0.12);
+        const isMeHanging = phase === 'execution' && trialAccusedId === me.id;
+        const fpLiftY = isMeHanging ? THREE.MathUtils.smoothstep(hangProgress, 0.08, 0.58) * 1.05 : 0;
+        const fpRoll = isMeHanging ? Math.sin(elapsed * 4.2) * (hangProgress > 0.45 ? 0.14 : 0.04) : 0;
+        const fpPitchOffset = isMeHanging ? -0.18 * hangProgress : 0;
+
         this.camera.position.set(
           seatPos.x + this.tmpInward.x,
-          1.62 + Math.sin(elapsed * 1.8) * 0.014,
+          1.62 + fpLiftY + Math.sin(elapsed * 1.8) * 0.014,
           seatPos.z + this.tmpInward.z
         );
-        this.tmpEuler.set(this.relPitch, this.baseSeatYaw + this.relYaw, 0, 'YXZ');
+        this.tmpEuler.set(this.relPitch + fpPitchOffset, this.baseSeatYaw + this.relYaw, fpRoll, 'YXZ');
         this.camera.quaternion.setFromEuler(this.tmpEuler);
 
         if (this.fpHands) {
-          this.fpHands.root.visible = true;
+          this.fpHands.root.visible = !myEyesClosed && !isMeHanging;
           const isPointing = Boolean(me.pointingAt || this.selectedTargets.size > 0);
           this.fpHands.update(dt, elapsed, isPointing, this.peekingCard);
         }
 
-        // Delta-gated head look broadcast (zero traffic when sitting still!)
+        // Delta-gated head look broadcast (zero traffic when sitting still or sleeping!)
         this.lookEmitTimer += dt;
-        if (this.lookEmitTimer >= 0.16) {
+        if (this.lookEmitTimer >= 0.16 && canRotate) {
           this.lookEmitTimer = 0;
           if (
             Math.abs(this.relYaw - this.lastSentYaw) > 0.035 ||
@@ -557,8 +765,18 @@ export class CampfireScene {
         if (!rig) continue;
 
         const pointPos = p.pointingAt ? seatPositions.get(p.pointingAt) || null : null;
+        const isHanging = phase === 'execution' && trialAccusedId === p.id;
+        const isOnStand =
+          trialAccusedId === p.id &&
+          (phase === 'day_defense' || phase === 'day_verdict' || phase === 'last_words' || phase === 'execution');
+
         animateAvatarRig(rig, dt, elapsed, {
           alive: p.alive,
+          sleeping: p.sleeping,
+          isHanging,
+          hangProgress,
+          isOnStand,
+          verdictVote: p.verdictVote,
           lookYaw: p.lookYaw,
           lookPitch: p.lookPitch,
           speaking: p.speaking,
@@ -572,7 +790,7 @@ export class CampfireScene {
         // Project 3D head position to 2D screen for diegetic floating nameplate & speech bubbles!
         if (rig.root.visible && !isLobby) {
           this.tmpVec.copy(rig.root.position);
-          this.tmpVec.y += 2.38;
+          this.tmpVec.y += isHanging ? 2.38 + THREE.MathUtils.smoothstep(hangProgress, 0.08, 0.58) * 1.05 : 2.38;
           const dist = this.tmpVec.distanceTo(this.camera.position);
           this.tmpVec.project(this.camera);
           const inFront = this.tmpVec.z < 1;
