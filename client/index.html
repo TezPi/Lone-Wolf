@@ -1,0 +1,298 @@
+<!DOCTYPE html>
+<html lang="vi">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>LONE WOLF — Game Ma Sói 3D Lửa Trại (118 Lá Bài)</title>
+    <link
+      rel="icon"
+      type="image/svg+xml"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%2316141a'/%3E%3Cpath d='M32 8 C42 20 50 30 48 42 C46 52 38 56 32 56 C24 56 16 50 16 40 C16 30 24 22 26 16 C28 22 30 16 32 8 Z' fill='%23ff7a22' stroke='%2316141a' stroke-width='3'/%3E%3Cpath d='M32 24 C38 32 41 38 39 45 C37 50 34 52 32 52 C28 52 25 48 25 43 C25 37 29 31 32 24 Z' fill='%23f5c542'/%3E%3C/svg%3E"
+    />
+    <meta
+      name="description"
+      content="Game Ma Sói 3D góc nhìn thứ nhất quanh lửa trại cho 4–12 người chơi với voice chat, biểu cảm, đồ họa Low-Poly cozy-spooky và bộ 118 lá bài minh họa."
+    />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Baloo+2:wght@700;800&family=Be+Vietnam+Pro:ital,wght@0,500;0,700;0,800;1,500&family=Oswald:wght@600;700&display=swap"
+      rel="stylesheet"
+    />
+  </head>
+  <body>
+    <!-- Fullscreen 3D Low-Poly Campfire World -->
+    <div id="scene-canvas-host"></div>
+
+    <!-- 3D-Projected Diegetic World Layer (Nameplates, Speech Bubbles, Vote Callouts) -->
+    <div id="diegetic-world-layer"></div>
+
+    <!-- Center Subtle Crosshair / Aim Reticle (only during active match) -->
+    <div id="fp-reticle" class="hidden">
+      <div class="reticle-dot"></div>
+      <div id="reticle-label" class="reticle-label"></div>
+    </div>
+
+    <!-- Phase Announcement Banner (brief cinematic boardgame ribbon) -->
+    <div id="phase-banner" class="hidden">
+      <div class="phase-banner-card">
+        <div id="phase-banner-title" class="phase-banner-title"></div>
+        <div id="phase-banner-sub" class="phase-banner-sub"></div>
+      </div>
+    </div>
+
+    <!-- TITLE SCREEN OVERLAY (floats cleanly over live crackling 3D campfire!) -->
+    <main id="title-screen" class="screen-overlay">
+      <div class="title-hero">
+        <div class="comic-emblem">MA SÓI 3D • 4–12 NGƯỜI CHƠI • 118 LÁ BÀI</div>
+        <h1 class="game-logo">LONE WOLF</h1>
+        <p class="game-tagline">
+          Quây quần quanh đống lửa trại — quan sát ánh mắt, chỉ tay luận tội và lắng nghe giọng nói trong màn đêm.
+        </p>
+
+        <div class="title-card-panel">
+          <div class="title-input-row">
+            <label for="player-name-input">Tên bên lửa trại</label>
+            <input id="player-name-input" type="text" maxlength="18" value="Thợ Săn Lửa" placeholder="Nhập tên của bạn..." />
+          </div>
+
+          <div class="title-actions-primary">
+            <button id="btn-quick-play" class="comic-btn btn-ember btn-lg">
+              🔥 Chơi Nhanh (8 Người + Bot)
+            </button>
+            <button id="btn-create-room" class="comic-btn btn-villager btn-lg">
+              🏕️ Tạo Phòng Chơi
+            </button>
+          </div>
+
+          <div class="title-join-row">
+            <input id="join-code-input" type="text" maxlength="6" placeholder="MÃ PHÒNG (VD: WOLF)" />
+            <button id="btn-join-room" class="comic-btn btn-neutral">Vào Phòng</button>
+          </div>
+
+          <div class="title-actions-secondary">
+            <button id="btn-open-wardrobe-title" class="comic-btn btn-paper">
+              🧥 Tủ Đồ Nhân Vật 3D
+            </button>
+            <button id="btn-open-codex-title" class="comic-btn btn-paper">
+              🃏 Thư Viện 118 Lá Bài (Codex)
+            </button>
+          </div>
+        </div>
+
+        <div class="map-preview-strip">
+          <button class="map-chip active" data-map="pine_forest">🌲 Rừng Thông Cắm Trại</button>
+          <button class="map-chip" data-map="medieval_village">🏘️ Làng Trung Cổ</button>
+          <button class="map-chip" data-map="mystic_cave">🪨 Hang Động Bí Ẩn</button>
+        </div>
+      </div>
+    </main>
+
+    <!-- LOBBY SCREEN OVERLAY -->
+    <section id="lobby-screen" class="screen-overlay hidden">
+      <div class="lobby-shell">
+        <header class="lobby-header">
+          <div class="lobby-brand">
+            <span class="room-code-badge">PHÒNG: <strong id="lobby-room-code">----</strong></span>
+            <button id="btn-copy-code" class="comic-btn btn-sm btn-paper">📋 Chép Mã</button>
+          </div>
+          <div class="lobby-header-actions">
+            <button id="btn-lobby-wardrobe" class="comic-btn btn-sm btn-paper">🧥 Tùy Biến Nhân Vật</button>
+            <button id="btn-lobby-codex" class="comic-btn btn-sm btn-paper">🃏 Codex 118 Lá Bài</button>
+            <button id="btn-leave-room" class="comic-btn btn-sm btn-wolf">Rời Phòng</button>
+          </div>
+        </header>
+
+        <div class="lobby-grid">
+          <!-- Left: Seated Players Roster -->
+          <div class="comic-panel lobby-players-panel">
+            <div class="panel-head">
+              <h2>Vòng Lửa Trại (<span id="lobby-player-count">0</span>/12)</h2>
+              <div class="bot-controls" id="host-bot-controls">
+                <button id="btn-add-bot" class="comic-btn btn-sm btn-villager">+ Thêm Bot AI</button>
+                <button id="btn-remove-bot" class="comic-btn btn-sm btn-paper">- Bớt Bot</button>
+              </div>
+            </div>
+            <div id="lobby-player-list" class="lobby-player-list"></div>
+          </div>
+
+          <!-- Right: Map & 118-Card Deck Configuration -->
+          <div class="comic-panel lobby-config-panel">
+            <div class="panel-head">
+              <h2>Thiết Lập Ván Đấu</h2>
+              <span class="panel-hint" id="host-status-hint">Bạn là Chủ Phòng</span>
+            </div>
+
+            <div class="config-section">
+              <label class="config-label">Bản Đồ Lửa Trại 3D</label>
+              <div class="map-cards-row" id="lobby-map-selector">
+                <button class="map-option-card active" data-map="pine_forest">
+                  <span class="map-icon">🌲</span>
+                  <strong>Rừng Thông</strong>
+                  <small>Lều trại & đom đóm</small>
+                </button>
+                <button class="map-option-card" data-map="medieval_village">
+                  <span class="map-icon">🏘️</span>
+                  <strong>Làng Trung Cổ</strong>
+                  <small>Mái ngói & đèn phố</small>
+                </button>
+                <button class="map-option-card" data-map="mystic_cave">
+                  <span class="map-icon">🪨</span>
+                  <strong>Hang Động</strong>
+                  <small>Thạch nhũ & pha lê</small>
+                </button>
+              </div>
+            </div>
+
+            <div class="config-section">
+              <label class="config-label">Bộ Bài Vai Trò (Tương thích 118 lá Drive)</label>
+              <div id="lobby-preset-list" class="preset-list"></div>
+              <button id="btn-open-deck-builder" class="comic-btn btn-sm btn-neutral full-width">
+                ✨ Tự Chọn Bộ Bài Từ 118 Lá (Custom Deck)
+              </button>
+            </div>
+
+            <div class="config-section">
+              <label class="config-label">Thành Phần Lá Bài Dự Kiến</label>
+              <div id="lobby-deck-preview" class="deck-chips-preview"></div>
+            </div>
+
+            <div class="lobby-start-footer">
+              <button id="btn-start-game" class="comic-btn btn-ember btn-lg full-width">
+                🔥 BẮT ĐẦU VÁN MA SÓI
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- IN-GAME MINIMAL DIEGETIC HUD -->
+    <section id="game-hud" class="hidden">
+      <!-- Top Minimal Phase Sundial -->
+      <div class="hud-top-bar">
+        <div class="hud-phase-pill" id="hud-phase-pill">
+          <span id="hud-phase-icon">🌙</span>
+          <div class="hud-phase-text">
+            <strong id="hud-phase-name">ĐÊM THỨ 1</strong>
+            <div class="hud-timer-track"><div id="hud-timer-fill" class="hud-timer-fill"></div></div>
+          </div>
+          <span id="hud-timer-sec" class="hud-timer-sec">28s</span>
+        </div>
+
+        <div class="hud-top-controls">
+          <button id="btn-hud-skip" class="comic-btn btn-xs btn-paper hidden" title="Chủ phòng chuyển giai đoạn ngay">⏭ Qua Lượt</button>
+          <button id="btn-hud-codex" class="comic-btn btn-xs btn-paper" title="Mở Codex 118 lá bài (B)">🃏 Codex</button>
+          <button id="btn-hud-sound" class="comic-btn btn-xs btn-paper" title="Bật/Tắt âm thanh">🔊</button>
+          <button id="btn-hud-leave" class="comic-btn btn-xs btn-wolf" title="Về Sảnh">↩</button>
+        </div>
+      </div>
+
+      <!-- Secret Intel / Role Notes Floating Toast (top-left, compact, auto-clean) -->
+      <div id="hud-intel-stack" class="hud-intel-stack"></div>
+
+      <!-- Compact Night / Day Action Strip (only visible when player can act!) -->
+      <div id="hud-action-strip" class="hud-action-strip hidden">
+        <div class="action-strip-head">
+          <span id="action-strip-role-badge" class="faction-pill"></span>
+          <span id="action-strip-prompt" class="action-strip-prompt"></span>
+        </div>
+        <div id="action-submodes" class="action-submodes"></div>
+        <div class="action-strip-footer">
+          <span id="action-target-summary" class="action-target-summary">Nhấp trực tiếp vào người chơi quanh lửa trại để chọn mục tiêu...</span>
+          <div class="action-buttons-row">
+            <button id="btn-action-self" class="comic-btn btn-xs btn-paper hidden">Chọn Bản Thân</button>
+            <button id="btn-action-confirm" class="comic-btn btn-sm btn-ember">✓ Xác Nhận Kỹ Năng</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Bottom-Left Physical Role Card Corner Peek Trigger -->
+      <div class="hud-bottom-left">
+        <button id="btn-peek-card" class="card-peek-dock" title="Giữ hoặc bấm (Tab / C) để nhấc lá bài lên xem">
+          <div id="peek-card-thumb" class="card-atlas-sprite peek-thumb-art" role="img" aria-label="Vai trò của bạn"></div>
+          <div class="card-peek-meta">
+            <span id="peek-faction-dot" class="faction-dot"></span>
+            <strong id="peek-role-name">Dân Làng</strong>
+            <small>Xem Bài [C]</small>
+          </div>
+        </button>
+
+        <!-- Expanded Card Tooltip when Peeking -->
+        <div id="peek-card-detail" class="peek-card-detail hidden"></div>
+      </div>
+
+      <!-- Bottom-Center Quick Seat Glance Bar (4-12 players) & Controls Hint -->
+      <div class="hud-bottom-center">
+        <div id="seat-glance-bar" class="seat-glance-bar"></div>
+        <div class="controls-micro-hint">Kéo chuột / A-D để xoay đầu quan sát • Nhấp vào người chơi để CHỈ TAY</div>
+      </div>
+
+      <!-- Bottom-Right Diegetic Dock (Voice Mic, Emotes, Chat Log) -->
+      <div class="hud-bottom-right">
+        <button id="btn-day-ability" class="comic-btn btn-sm btn-neutral hidden"></button>
+        <button id="btn-mic-toggle" class="comic-btn btn-sm btn-paper" title="Bật/Tắt Micro Voice Chat (V)">
+          🎙️ Mic Tắt
+        </button>
+        <button id="btn-emote-toggle" class="comic-btn btn-sm btn-paper" title="Biểu cảm 3D (E)">
+          😄 Biểu Cảm
+        </button>
+        <button id="btn-chat-toggle" class="comic-btn btn-sm btn-paper" title="Mở nhật ký lửa trại & chat (T)">
+          💬 Nhật Ký <span id="chat-unread-badge" class="unread-badge hidden">0</span>
+        </button>
+      </div>
+
+      <!-- Emote Radial Popover -->
+      <div id="emote-popover" class="emote-popover hidden">
+        <button data-emote="wave">👋 Vẫy Tay</button>
+        <button data-emote="suspicious">🤨 Nghi Ngờ</button>
+        <button data-emote="shrug">🤷 Nhún Vai</button>
+        <button data-emote="gasp">😱 Hốt Hoảng</button>
+        <button data-emote="laugh">😂 Cười Lớn</button>
+        <button data-emote="clap">👏 Vỗ Tay</button>
+        <button data-emote="nod">👍 Gật Đầu</button>
+        <button data-emote="shake">🙅 Lắc Đầu</button>
+      </div>
+
+      <!-- Collapsible Campfire Chat & Event Log Drawer -->
+      <aside id="chat-drawer" class="chat-drawer hidden">
+        <div class="chat-drawer-head">
+          <strong>🔥 Nhật Ký Lửa Trại</strong>
+          <div class="chat-channel-tabs" id="chat-channel-tabs">
+            <button class="ch-tab active" data-channel="public">Làng</button>
+            <button class="ch-tab hidden" id="tab-wolf-chat" data-channel="wolf">🐺 Bầy Sói</button>
+            <button class="ch-tab hidden" id="tab-dead-chat" data-channel="dead">🕯️ Linh Hồn</button>
+          </div>
+          <button id="btn-chat-close" class="icon-close">✕</button>
+        </div>
+        <div id="chat-messages" class="chat-messages"></div>
+        <form id="chat-form" class="chat-form">
+          <input id="chat-input" type="text" maxlength="220" placeholder="Nói với vòng lửa trại..." autocomplete="off" />
+          <button type="submit" class="comic-btn btn-xs btn-ember">Gửi</button>
+        </form>
+      </aside>
+    </section>
+
+    <!-- GAME OVER OVERLAY -->
+    <div id="gameover-modal" class="modal-backdrop hidden">
+      <div class="comic-modal gameover-box">
+        <div id="gameover-faction-banner" class="gameover-banner"></div>
+        <h2 id="gameover-title"></h2>
+        <p id="gameover-subtitle"></p>
+        <div id="gameover-roster" class="gameover-roster"></div>
+        <div class="gameover-actions">
+          <button id="btn-play-again" class="comic-btn btn-ember btn-lg">🔥 Chơi Ván Mới</button>
+          <button id="btn-gameover-codex" class="comic-btn btn-paper">🃏 Xem Codex 118 Lá</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- CODEX 118 CARDS & CUSTOM DECK BUILDER MODAL -->
+    <div id="codex-modal" class="modal-backdrop hidden"></div>
+
+    <!-- 3D CHARACTER WARDROBE MODAL -->
+    <div id="wardrobe-modal" class="modal-backdrop hidden"></div>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
