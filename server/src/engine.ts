@@ -522,7 +522,7 @@ export class WerewolfEngine {
       'info'
     );
 
-    this.enterPhase('role_reveal', 6500, {
+    this.enterPhase('role_reveal', 7800, {
       title: 'RÚT BÀI SỐ PHẬN',
       subtitle: 'Hãy giữ kín thân phận của bạn trước vòng lửa trại...',
       tone: 'night',
@@ -1619,7 +1619,16 @@ export class WerewolfEngine {
       cause: d.deathCause,
     }));
     for (const d of deadTonight) {
-      this.emitDiegetic({ type: 'night_death_slash', targetPlayerId: d.id });
+      if (d.deathCause === 'poison') {
+        this.emitDiegetic({ type: 'poison_death', targetPlayerId: d.id });
+      } else if (d.deathCause === 'heartbreak') {
+        this.emitDiegetic({ type: 'heart_break', targetPlayerId: d.id });
+      } else if (d.deathCause === 'curse') {
+        this.emitDiegetic({ type: 'curse_cast', targetPlayerId: d.id });
+      } else {
+        this.emitDiegetic({ type: 'night_death_slash', targetPlayerId: d.id });
+      }
+      this.emitDiegetic({ type: 'soul_ascend', targetPlayerId: d.id });
     }
 
     const summary =
@@ -1629,7 +1638,7 @@ export class WerewolfEngine {
 
     this.pushSystemChat(`☀️ BÌNH MINH NGÀY ${this.round}: ${summary}`, deadTonight.length > 0 ? 'danger' : 'success');
 
-    this.enterPhase('dawn', deadTonight.length > 0 ? 6000 : 4800, {
+    this.enterPhase('dawn', deadTonight.length > 0 ? 6800 : 4800, {
       title: `BÌNH MINH NGÀY ${this.round}`,
       subtitle: summary,
       tone: deadTonight.length > 0 ? 'danger' : 'dawn',
@@ -2089,7 +2098,13 @@ export class WerewolfEngine {
       return;
     }
 
-    this.trial = { ...this.trial, stage: 'execution', verdictPassed: true };
+    this.trial = {
+      ...this.trial,
+      stage: 'execution',
+      verdictPassed: true,
+      executedRoleId: this.settings.hideDeadRoles ? null : condemned.roleId,
+      executedFaction: this.settings.hideDeadRoles ? null : condemned.faction,
+    };
     for (const p of this.players) {
       p.speaking = false;
       p.speechLevel = 0;
@@ -2098,9 +2113,9 @@ export class WerewolfEngine {
     this.emitDiegetic({ type: 'gallows_hang', targetPlayerId: condemned.id });
     this.pushSystemChat(`🪢 Giá treo cổ được dựng lên! ${condemned.name} đang thi hành án treo cổ...`, 'danger');
 
-    this.enterPhase('execution', 5400, {
+    this.enterPhase('execution', 6800, {
       title: `HÀNH QUYẾT: ${condemned.name.toUpperCase()}`,
-      subtitle: 'Dây thừng siết chặt — bản án của ngôi làng đang được thực thi!',
+      subtitle: 'Dây thừng siết chặt — cửa sập chuẩn bị mở ra!',
       tone: 'danger',
     });
   }
@@ -2154,6 +2169,8 @@ export class WerewolfEngine {
         for (const cid of condemned.cursedIds) {
           const c = this.getPlayer(cid);
           if (c && c.alive) {
+            this.emitDiegetic({ type: 'curse_cast', fromPlayerId: condemned.id, targetPlayerId: c.id });
+            this.emitDiegetic({ type: 'soul_ascend', targetPlayerId: c.id });
             this.killPlayer(c, 'curse');
             victims.push(c.name);
           }
@@ -2172,6 +2189,8 @@ export class WerewolfEngine {
     for (const p of this.players) {
       if (p.alive && p.poisonedDiesEndOfDay === this.round) {
         p.poisonedDiesEndOfDay = 0;
+        this.emitDiegetic({ type: 'poison_death', targetPlayerId: p.id });
+        this.emitDiegetic({ type: 'soul_ascend', targetPlayerId: p.id });
         this.killPlayer(p, 'poison');
         this.pushSystemChat(
           `☠️ Nọc độc phát tác cuối ngày! ${p.name}${this.formatDeadRoleSuffix(p)} gục ngã bên đống lửa!`,
@@ -2419,6 +2438,10 @@ export class WerewolfEngine {
       const lover = this.getPlayer(victim.loverId);
       if (lover && lover.alive) {
         this.pushSystemChat(`💔 Không chịu nổi nỗi đau mất ${victim.name}, người yêu ${lover.name} đã gục ngã theo!`, 'danger');
+        if (this.phase !== 'night') {
+          this.emitDiegetic({ type: 'heart_break', fromPlayerId: victim.id, targetPlayerId: lover.id });
+          this.emitDiegetic({ type: 'soul_ascend', targetPlayerId: lover.id });
+        }
         this.killPlayer(lover, 'heartbreak');
       }
     }

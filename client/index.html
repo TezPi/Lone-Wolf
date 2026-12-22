@@ -55,6 +55,36 @@
       </div>
     </div>
 
+    <!-- 3D Role Card Deal & Flip Ceremony Overlay (role_reveal phase) -->
+    <div id="card-ceremony-overlay" class="card-ceremony-overlay hidden" role="dialog" aria-modal="true">
+      <div class="ceremony-sunburst" aria-hidden="true"></div>
+      <div class="ceremony-content">
+        <div class="ceremony-eyebrow">🔥 LÁ BÀI SỐ PHẬN CỦA BẠN</div>
+        <div class="ceremony-card-stage">
+          <div id="ceremony-flip-card" class="flip-card-3d">
+            <div class="flip-card-face flip-card-back" id="ceremony-card-back"></div>
+            <div class="flip-card-face flip-card-front" id="ceremony-card-front"></div>
+          </div>
+        </div>
+        <div id="ceremony-meta" class="ceremony-meta">
+          <div id="ceremony-partner-note" class="ceremony-partner-note hidden"></div>
+          <button id="btn-ceremony-dismiss" class="comic-btn btn-ember btn-sm">✓ Giữ Kín Lá Bài</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Cinematic Death / Hanging Fate Card Flip Overlay (execution drop + dawn deaths) -->
+    <div id="death-card-overlay" class="death-card-overlay hidden" aria-live="polite">
+      <div class="death-overlay-header">
+        <span id="death-overlay-eyebrow" class="death-eyebrow">💀 BẢN ÁN ĐÃ ĐƯỢC THỰC THI</span>
+        <button id="btn-death-overlay-close" class="icon-close" title="Ẩn nhanh">✕</button>
+      </div>
+      <div id="death-cards-row" class="death-cards-row"></div>
+    </div>
+
+    <!-- Skill Cast Mini Card Flare (bottom-left swoosh when firing a role skill) -->
+    <div id="skill-cast-flare" class="skill-cast-flare hidden" aria-hidden="true"></div>
+
     <!-- TITLE SCREEN OVERLAY (floats cleanly over live crackling 3D campfire!) -->
     <main id="title-screen" class="screen-overlay">
       <div class="title-hero">

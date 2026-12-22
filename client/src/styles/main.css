@@ -1853,9 +1853,9 @@ mark.kw-danger {
 
 .eyelid-lid {
   position: absolute;
-  left: -8vw;
-  width: 116vw;
-  height: 58vh;
+  left: -10vw;
+  width: 120vw;
+  height: 64vh;
   background: radial-gradient(ellipse at center, #141724 0%, #090b12 68%, #040508 100%);
   border: 5px solid #040508;
   transition: transform 0.9s cubic-bezier(0.38, 0.04, 0.22, 1);
@@ -1863,17 +1863,17 @@ mark.kw-danger {
 }
 
 .eyelid-top {
-  top: -4vh;
-  border-bottom-left-radius: 50% 18%;
-  border-bottom-right-radius: 50% 18%;
+  top: -8vh;
+  border-bottom-left-radius: 50% 14%;
+  border-bottom-right-radius: 50% 14%;
   transform: translateY(-108%);
   box-shadow: 0 18px 46px rgba(0, 0, 0, 0.85);
 }
 
 .eyelid-bottom {
-  bottom: -4vh;
-  border-top-left-radius: 50% 18%;
-  border-top-right-radius: 50% 18%;
+  bottom: -8vh;
+  border-top-left-radius: 50% 14%;
+  border-top-right-radius: 50% 14%;
   transform: translateY(108%);
   box-shadow: 0 -18px 46px rgba(0, 0, 0, 0.85);
 }
@@ -2249,8 +2249,709 @@ mark.kw-danger {
 }
 
 /* ============================================================================
+   CINEMATIC CARD ANIMATIONS: FOIL SHEEN, 3D TILT, CEREMONY, DEATH FATE & FLARE
+   ============================================================================ */
+.indie-card {
+  position: relative;
+}
+
+.card-foil-sheen {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 3;
+  background: linear-gradient(
+    118deg,
+    transparent 24%,
+    rgba(255, 255, 255, 0.24) 44%,
+    rgba(245, 197, 66, 0.28) 50%,
+    rgba(125, 249, 255, 0.2) 56%,
+    transparent 74%
+  );
+  background-size: 240% 240%;
+  background-position: 140% 0;
+  opacity: 0;
+  transition: opacity 0.25s ease;
+  mix-blend-mode: overlay;
+}
+
+.indie-card.is-interactive:hover .card-foil-sheen,
+.indie-card.has-foil .card-foil-sheen {
+  opacity: 1;
+  animation: foilSweep 3.4s ease-in-out infinite;
+}
+
+/* Interactive 3D Pointer Tilt + Holographic Glare (Codex Inspector, Ceremony, Peek) */
+.inspector-tilt-stage {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+  padding-bottom: 6px;
+  perspective: 950px;
+}
+
+.inspector-foil-card {
+  position: relative;
+  width: 100%;
+  border-radius: 16px;
+  overflow: hidden;
+  transform-style: preserve-3d;
+  transition: transform 0.14s ease-out, box-shadow 0.2s ease;
+  will-change: transform;
+}
+
+.card-tilt-3d {
+  --rx: 0deg;
+  --ry: 0deg;
+  --mx: 50%;
+  --my: 50%;
+  transform: perspective(900px) rotateX(var(--rx)) rotateY(var(--ry));
+  transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: transform;
+}
+
+.card-tilt-3d.is-tilting {
+  transition: transform 0.05s linear;
+}
+
+.inspector-foil-card.faction-villager.is-tilting {
+  box-shadow: 0 18px 34px rgba(46, 173, 91, 0.38);
+}
+.inspector-foil-card.faction-werewolf.is-tilting {
+  box-shadow: 0 18px 34px rgba(217, 56, 58, 0.42);
+}
+.inspector-foil-card.faction-neutral.is-tilting {
+  box-shadow: 0 18px 34px rgba(59, 130, 246, 0.42);
+}
+
+.card-foil-glare {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  border-radius: inherit;
+  background: radial-gradient(
+    circle at var(--mx, 50%) var(--my, 50%),
+    rgba(255, 250, 224, 0.52) 0%,
+    rgba(245, 197, 66, 0.22) 26%,
+    rgba(114, 239, 221, 0.14) 48%,
+    transparent 70%
+  );
+  opacity: 0;
+  mix-blend-mode: screen;
+  transition: opacity 0.2s ease;
+}
+
+.card-tilt-3d.is-tilting .card-foil-glare,
+.inspector-foil-card:hover .card-foil-glare {
+  opacity: 1;
+}
+
+.tilt-hint {
+  position: relative;
+  z-index: 2;
+  font-size: 11.5px;
+  font-weight: 800;
+  color: #6b5842;
+}
+
+/* Hand-Drawn Ornate LONE WOLF Card Back (SVG + Double Gold Border) */
+.indie-card-back {
+  width: 100%;
+  height: 100%;
+  background: linear-gradient(155deg, #241b35 0%, #151020 52%, #2b1d38 100%);
+  border: 4px solid var(--ink);
+  border-radius: 18px;
+  padding: 11px;
+  box-shadow: 7px 7px 0 var(--ink);
+  display: flex;
+  flex-direction: column;
+}
+
+.card-back-inner-frame {
+  flex: 1;
+  position: relative;
+  border: 3px solid var(--gold);
+  border-radius: 11px;
+  background-image: repeating-linear-gradient(
+      45deg,
+      rgba(245, 197, 66, 0.06) 0,
+      rgba(245, 197, 66, 0.06) 2px,
+      transparent 2px,
+      transparent 16px
+    ),
+    repeating-linear-gradient(
+      -45deg,
+      rgba(245, 197, 66, 0.06) 0,
+      rgba(245, 197, 66, 0.06) 2px,
+      transparent 2px,
+      transparent 16px
+    );
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 14px;
+}
+
+.card-back-corner {
+  position: absolute;
+  color: var(--gold);
+  font-size: 14px;
+  line-height: 1;
+}
+.card-back-corner.tl {
+  top: 7px;
+  left: 9px;
+}
+.card-back-corner.tr {
+  top: 7px;
+  right: 9px;
+}
+.card-back-corner.bl {
+  bottom: 7px;
+  left: 9px;
+}
+.card-back-corner.br {
+  bottom: 7px;
+  right: 9px;
+}
+
+.card-back-emblem {
+  width: 118px;
+  height: 118px;
+  filter: drop-shadow(0 6px 14px rgba(245, 197, 66, 0.3));
+}
+
+.card-back-title {
+  font-family: var(--font-display);
+  font-size: 24px;
+  letter-spacing: 0.1em;
+  color: var(--gold);
+  text-shadow: 2px 2px 0 var(--ink);
+}
+
+.card-back-sub {
+  font-family: var(--font-condensed);
+  font-size: 12px;
+  letter-spacing: 0.14em;
+  color: rgba(245, 235, 212, 0.78);
+  text-transform: uppercase;
+}
+
+/* Hardcore Mystery Wax-Sealed Dead Card */
+.indie-card-mystery {
+  background: linear-gradient(160deg, #272230 0%, #191621 100%);
+  color: var(--paper);
+}
+
+.indie-card-mystery .indie-card-header {
+  background: #3d354c;
+}
+
+.mystery-seal-body {
+  flex: 1;
+  padding: 20px 14px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: 10px;
+}
+
+.mystery-wax-seal {
+  width: 78px;
+  height: 78px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 35% 30%, #e63946, #8f161b);
+  border: 4px solid var(--ink);
+  box-shadow: 0 5px 0 var(--ink), inset 0 0 12px rgba(255, 224, 102, 0.35);
+  color: #ffe8a3;
+  font-family: var(--font-display);
+  font-size: 42px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.mystery-seal-body h4 {
+  font-family: var(--font-display);
+  font-size: 20px;
+  color: var(--gold);
+}
+
+.mystery-seal-body p {
+  font-size: 12px;
+  line-height: 1.45;
+  color: rgba(245, 235, 212, 0.86);
+}
+
+/* ============================================================================
+   3D ROLE DEAL & FLIP CEREMONY (role_reveal)
+   ============================================================================ */
+.card-ceremony-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 35;
+  background: radial-gradient(circle at center, rgba(16, 18, 32, 0.72) 0%, rgba(6, 8, 15, 0.92) 72%);
+  backdrop-filter: blur(4px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  animation: fadeInSoft 0.35s ease;
+}
+
+.ceremony-sunburst {
+  position: absolute;
+  width: 760px;
+  height: 760px;
+  border-radius: 50%;
+  pointer-events: none;
+  opacity: 0;
+  transform: scale(0.5);
+  transition: opacity 0.6s ease, transform 0.7s cubic-bezier(0.22, 1, 0.36, 1);
+  background: repeating-conic-gradient(
+    from 0deg,
+    var(--ceremony-ray, rgba(245, 197, 66, 0.24)) 0deg 10deg,
+    transparent 10deg 24deg
+  );
+  -webkit-mask-image: radial-gradient(circle, rgba(0, 0, 0, 0.9) 12%, transparent 66%);
+  mask-image: radial-gradient(circle, rgba(0, 0, 0, 0.9) 12%, transparent 66%);
+}
+
+.card-ceremony-overlay.faction-villager {
+  --ceremony-ray: rgba(56, 217, 117, 0.28);
+}
+.card-ceremony-overlay.faction-werewolf {
+  --ceremony-ray: rgba(255, 77, 84, 0.32);
+}
+.card-ceremony-overlay.faction-neutral {
+  --ceremony-ray: rgba(76, 168, 255, 0.3);
+}
+
+.card-ceremony-overlay.is-flipped .ceremony-sunburst {
+  opacity: 1;
+  transform: scale(1);
+  animation: sunburstSpin 26s linear infinite;
+}
+
+.ceremony-content {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+  padding: 16px;
+}
+
+.ceremony-eyebrow {
+  font-family: var(--font-condensed);
+  font-size: 16px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  color: var(--gold);
+  background: rgba(22, 20, 26, 0.88);
+  border: 3px solid var(--gold);
+  border-radius: 999px;
+  padding: 5px 18px;
+  box-shadow: 4px 4px 0 var(--ink);
+  text-transform: uppercase;
+}
+
+.ceremony-card-stage {
+  width: min(290px, 78vw);
+  height: min(468px, 64vh);
+  perspective: 1300px;
+  animation: cardDealRise 0.72s cubic-bezier(0.2, 0.95, 0.3, 1.06) forwards;
+}
+
+.flip-card-3d {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  transform-style: preserve-3d;
+  transition: transform 0.85s cubic-bezier(0.26, 0.96, 0.34, 1.08);
+  will-change: transform;
+}
+
+.flip-card-3d.is-shaking {
+  animation: cardSuspenseShake 0.42s ease-in-out;
+}
+
+.flip-card-3d.is-flipped {
+  transform: rotateY(180deg);
+}
+
+.flip-card-face {
+  position: absolute;
+  inset: 0;
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
+  display: flex;
+}
+
+.flip-card-face > * {
+  width: 100%;
+  height: 100%;
+}
+
+.flip-card-front {
+  transform: rotateY(180deg);
+}
+
+.ceremony-card-stage .indie-card {
+  box-shadow: 0 18px 42px rgba(0, 0, 0, 0.58), 7px 7px 0 var(--ink);
+}
+
+.ceremony-card-stage .indie-card-art-frame {
+  aspect-ratio: auto;
+  height: 252px;
+}
+
+.ceremony-card-stage .indie-card-desc {
+  overflow-y: auto;
+  max-height: 120px;
+}
+
+.ceremony-meta {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  opacity: 0;
+  transform: translateY(10px);
+  transition: opacity 0.4s ease 0.25s, transform 0.4s ease 0.25s;
+}
+
+.card-ceremony-overlay.is-flipped .ceremony-meta {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+.ceremony-partner-note {
+  background: rgba(245, 235, 212, 0.96);
+  color: var(--ink);
+  border: 3px solid var(--ink);
+  border-radius: 12px;
+  padding: 6px 14px;
+  font-size: 13px;
+  font-weight: 800;
+  box-shadow: 3px 3px 0 var(--ink);
+  max-width: min(440px, 90vw);
+  text-align: center;
+}
+
+/* ============================================================================
+   DEATH / HANGING FATE CARD FLIP OVERLAY + COMIC INK STAMP SLAM
+   ============================================================================ */
+.death-card-overlay {
+  position: fixed;
+  top: 52%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  z-index: 32;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 11px 16px 14px;
+  background: rgba(14, 15, 24, 0.88);
+  backdrop-filter: blur(4px);
+  border: 4px solid var(--ink);
+  border-radius: 20px;
+  box-shadow: 0 22px 60px rgba(0, 0, 0, 0.72), 0 0 0 2px rgba(217, 56, 58, 0.55);
+  max-width: min(92vw, 760px);
+  max-height: calc(100vh - 175px);
+  animation: popIn 0.32s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.death-overlay-header {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+}
+
+.death-eyebrow {
+  font-family: var(--font-display);
+  font-size: 16.5px;
+  letter-spacing: 0.04em;
+  color: #ff6b6b;
+  text-shadow: 2px 2px 0 var(--ink);
+}
+
+.death-cards-row {
+  display: flex;
+  align-items: stretch;
+  justify-content: center;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+
+.death-fate-slot {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+}
+
+.death-victim-name {
+  font-family: var(--font-display);
+  font-size: 14px;
+  color: var(--paper);
+  background: var(--ink);
+  border: 2px solid var(--gold);
+  border-radius: 999px;
+  padding: 1px 11px;
+}
+
+.death-flip-stage {
+  position: relative;
+  width: 226px;
+  height: 294px;
+  perspective: 1100px;
+}
+
+.death-flip-stage .indie-card-header {
+  padding: 5px 8px;
+  font-size: 10px;
+}
+
+.death-flip-stage .indie-card-faction {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.death-flip-stage .indie-card-item {
+  font-size: 9.5px;
+}
+
+.death-flip-stage .indie-card-art-frame {
+  aspect-ratio: auto;
+  height: 158px;
+}
+
+.death-flip-stage .indie-card-body {
+  padding: 7px 9px 8px;
+  gap: 3px;
+}
+
+.death-flip-stage .indie-card-title {
+  font-size: 15px;
+}
+
+.death-flip-stage .indie-card-desc {
+  font-size: 10.5px;
+  line-height: 1.3;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.death-ink-stamp {
+  position: absolute;
+  top: 46%;
+  left: 50%;
+  z-index: 6;
+  transform: translate(-50%, -50%) rotate(-12deg) scale(2.4);
+  opacity: 0;
+  pointer-events: none;
+  padding: 6px 12px;
+  border-radius: 10px;
+  border: 4px solid currentColor;
+  background: rgba(20, 16, 24, 0.9);
+  font-family: var(--font-condensed);
+  font-size: 16px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  white-space: nowrap;
+  text-transform: uppercase;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.65);
+}
+
+.death-ink-stamp.is-stamped {
+  animation: stampSlam 0.36s cubic-bezier(0.2, 0.95, 0.3, 1.15) forwards;
+}
+
+.death-ink-stamp.stamp-lynch,
+.death-ink-stamp.stamp-wolf {
+  color: #ff4d54;
+}
+.death-ink-stamp.stamp-poison {
+  color: #9ef01a;
+}
+.death-ink-stamp.stamp-gun {
+  color: #ffbe0b;
+}
+.death-ink-stamp.stamp-heart {
+  color: #ff5c8a;
+}
+.death-ink-stamp.stamp-curse {
+  color: #c77dff;
+}
+
+/* ============================================================================
+   SKILL CAST MINI CARD FLARE (Bottom-left swoosh on skill confirm!)
+   ============================================================================ */
+.skill-cast-flare {
+  position: fixed;
+  left: 20px;
+  bottom: 98px;
+  z-index: 28;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 14px 8px 8px;
+  background: rgba(245, 235, 212, 0.97);
+  border: 3.5px solid var(--ink);
+  border-radius: 16px;
+  box-shadow: 6px 6px 0 var(--ink);
+  pointer-events: none;
+  max-width: 310px;
+  animation: flareSwoosh 2s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.skill-cast-flare.faction-villager {
+  box-shadow: 6px 6px 0 var(--ink), 0 0 24px rgba(56, 217, 117, 0.55);
+}
+.skill-cast-flare.faction-werewolf {
+  box-shadow: 6px 6px 0 var(--ink), 0 0 24px rgba(255, 77, 84, 0.6);
+}
+.skill-cast-flare.faction-neutral {
+  box-shadow: 6px 6px 0 var(--ink), 0 0 24px rgba(76, 168, 255, 0.6);
+}
+
+.skill-flare-art {
+  width: 46px;
+  height: 69px;
+  border-radius: 9px;
+  border: 2.5px solid var(--ink);
+  flex-shrink: 0;
+}
+
+.skill-flare-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.skill-flare-text strong {
+  font-family: var(--font-display);
+  font-size: 16px;
+  color: var(--ink);
+  line-height: 1.1;
+}
+
+.skill-flare-text small {
+  font-size: 12px;
+  font-weight: 800;
+  color: #5b4733;
+}
+
+/* ============================================================================
    ANIMATIONS & RESPONSIVE
    ============================================================================ */
+@keyframes fadeInSoft {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes sunburstSpin {
+  from {
+    transform: scale(1) rotate(0deg);
+  }
+  to {
+    transform: scale(1) rotate(360deg);
+  }
+}
+
+@keyframes cardDealRise {
+  0% {
+    opacity: 0;
+    transform: translateY(150px) scale(0.72) rotate(-10deg);
+  }
+  70% {
+    opacity: 1;
+    transform: translateY(-10px) scale(1.03) rotate(2deg);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1) rotate(0deg);
+  }
+}
+
+@keyframes cardSuspenseShake {
+  0%,
+  100% {
+    transform: rotateZ(0deg);
+  }
+  20% {
+    transform: rotateZ(-4deg) scale(1.03);
+  }
+  45% {
+    transform: rotateZ(4deg) scale(1.04);
+  }
+  70% {
+    transform: rotateZ(-2.5deg) scale(1.02);
+  }
+}
+
+@keyframes stampSlam {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, -50%) rotate(-18deg) scale(2.6);
+  }
+  65% {
+    opacity: 1;
+    transform: translate(-50%, -50%) rotate(-10deg) scale(0.92);
+  }
+  100% {
+    opacity: 1;
+    transform: translate(-50%, -50%) rotate(-12deg) scale(1);
+  }
+}
+
+@keyframes foilSweep {
+  0% {
+    background-position: 140% 0;
+  }
+  50% {
+    background-position: -40% 100%;
+  }
+  100% {
+    background-position: 140% 0;
+  }
+}
+
+@keyframes flareSwoosh {
+  0% {
+    opacity: 0;
+    transform: translateX(-44px) scale(0.86) rotate(-5deg);
+  }
+  14% {
+    opacity: 1;
+    transform: translateX(0) scale(1.02) rotate(0deg);
+  }
+  80% {
+    opacity: 1;
+    transform: translateX(0) scale(1) rotate(0deg);
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(-18px) scale(0.94);
+  }
+}
+
 @keyframes popIn {
   from {
     opacity: 0;
@@ -2297,5 +2998,9 @@ mark.kw-danger {
   }
   .controls-micro-hint {
     display: none;
+  }
+  .death-flip-stage {
+    width: 175px;
+    height: 276px;
   }
 }

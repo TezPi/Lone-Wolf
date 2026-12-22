@@ -184,6 +184,8 @@ export interface TrialState {
   requiredMajority: number; // Strict > 50%: Math.floor(totalVoterWeight / 2) + 1
   stage: 'defense' | 'verdict' | 'last_words' | 'execution';
   verdictPassed?: boolean;
+  executedRoleId?: string | null;
+  executedFaction?: Faction | null;
 }
 
 export interface NightVictimSummary {
@@ -295,6 +297,10 @@ export interface DiegeticEvent {
     | 'bear_growl'
     | 'gallows_hang'
     | 'night_death_slash'
+    | 'poison_death'
+    | 'heart_break'
+    | 'soul_ascend'
+    | 'seer_spark'
     | 'verdict_guilty'
     | 'verdict_innocent'
     | 'sleep_chime'

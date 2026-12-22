@@ -3,6 +3,7 @@ import { io, Socket } from 'socket.io-client';
 import {
   AvatarConfig,
   ChatMessage,
+  DeathCause,
   DiegeticEvent,
   EmoteType,
   GameStateSnapshot,
@@ -17,12 +18,16 @@ import { VoiceChatManager } from './audio/VoiceChat';
 import { CodexModal } from './ui/CodexModal';
 import { WardrobeModal } from './ui/WardrobeModal';
 import {
+  attachCard3DTilt,
   cardsAtlasUrl,
+  DEATH_STAMP_META,
   escapeHtml,
   FACTION_META,
   getCardAtlasCoords,
   renderCardAtlasArt,
+  renderCardBackHtml,
   renderComicRoleCard,
+  renderMysteryDeadCardHtml,
 } from './ui/CardMarkup';
 
 // =========================================================================
@@ -69,6 +74,11 @@ let lastSeatBarKey = '';
 let lastPeekCardKey = '';
 let lastChatRenderKey = '';
 
+// Cleanly managed timers for cinematic card overlays
+let ceremonyTimers: ReturnType<typeof setTimeout>[] = [];
+let deathCardTimers: ReturnType<typeof setTimeout>[] = [];
+let skillFlareTimer: ReturnType<typeof setTimeout> | null = null;
+
 // Recent transient diegetic speech bubbles anchored over 3D heads
 const playerSpeechBubbles = new Map<string, { text: string; expiresAt: number }>();
 
@@ -86,6 +96,16 @@ const elReticleLabel = document.getElementById('reticle-label')!;
 const elPhaseBanner = document.getElementById('phase-banner')!;
 const elPhaseBannerTitle = document.getElementById('phase-banner-title')!;
 const elPhaseBannerSub = document.getElementById('phase-banner-sub')!;
+
+const elCardCeremony = document.getElementById('card-ceremony-overlay')!;
+const elCeremonyFlipCard = document.getElementById('ceremony-flip-card')!;
+const elCeremonyBack = document.getElementById('ceremony-card-back')!;
+const elCeremonyFront = document.getElementById('ceremony-card-front')!;
+const elCeremonyPartnerNote = document.getElementById('ceremony-partner-note')!;
+const elDeathOverlay = document.getElementById('death-card-overlay')!;
+const elDeathEyebrow = document.getElementById('death-overlay-eyebrow')!;
+const elDeathCardsRow = document.getElementById('death-cards-row')!;
+const elSkillFlare = document.getElementById('skill-cast-flare')!;
 
 const elTitleScreen = document.getElementById('title-screen')!;
 const elLobbyScreen = document.getElementById('lobby-screen')!;
@@ -243,21 +263,57 @@ socket.on('game_state', (snapshot: GameStateSnapshot) => {
 
   const mePub = snapshot.players.find((p) => p.id === snapshot.myPlayerId);
 
-  // Reset per-phase client selection & smart channel switching
+  // Reset per-phase client selection, smart channel switching & cinematic card ceremonies
   if (prevPhase !== snapshot.phase || prevRound !== snapshot.round) {
     selectedNightTargets = [];
     selectedSubModeId = snapshot.me?.availableSubModes?.[0]?.id;
     dayAbilityPending = false;
     scene.setSelectedTargets([]);
 
+    // Auto-clear previous phase's transient card overlays cleanly
+    if (snapshot.phase !== 'role_reveal') hideRoleDealCeremony();
+    if (snapshot.phase !== 'execution' && snapshot.phase !== 'dawn') hideDeathFateCards();
+
+    if (snapshot.phase === 'role_reveal') {
+      showRoleDealCeremony(snapshot);
+    }
     if (snapshot.phase === 'night') {
       sound.playWolfHowl();
       if (mePub?.alive && snapshot.me && getRole(snapshot.me.roleId).wakesWithPack) {
         setChatChannelUI('wolf');
       }
     }
-    if (snapshot.phase === 'dawn') sound.playDawnChime();
-    if (snapshot.phase === 'role_reveal') sound.playCardFlip();
+    if (snapshot.phase === 'dawn') {
+      sound.playDawnChime();
+      if (snapshot.nightVictims.length > 0) {
+        scheduleDeathFateCards(
+          '💀 NẠN NHÂN GỤC NGÃ TRONG ĐÊM',
+          snapshot.nightVictims.slice(0, 3).map((v) => ({
+            name: v.name,
+            roleId: v.roleId,
+            cause: v.cause,
+          })),
+          1150
+        );
+      }
+    }
+    if (snapshot.phase === 'execution' && snapshot.trial) {
+      const accused = snapshot.players.find((p) => p.id === snapshot.trial!.accusedId);
+      if (accused) {
+        // Flip & stamp the condemned's Fate Card right after the 3D trapdoor drop (2.5s) & soul ascend (3.35s)!
+        scheduleDeathFateCards(
+          '🪢 BẢN ÁN TREO CỔ ĐÃ THI HÀNH',
+          [
+            {
+              name: accused.name,
+              roleId: snapshot.trial.executedRoleId ?? null,
+              cause: 'lynch',
+            },
+          ],
+          3720
+        );
+      }
+    }
     if (snapshot.phase === 'day_discuss' && mePub?.alive) {
       setChatChannelUI('public');
     }
@@ -324,7 +380,22 @@ socket.on('peer_voice', (data: { playerId: string; speaking: boolean; level: num
   }
 });
 
+const PUBLIC_NIGHT_EVENTS = new Set<DiegeticEvent['type']>([
+  'sleep_chime',
+  'wolf_howl',
+  'thunder_storm',
+  'fog_roll',
+]);
+
 socket.on('diegetic_event', (evt: DiegeticEvent) => {
+  // Anti-cheat discipline: sleeping players with eyes closed only hear/see public ambient night cues!
+  if (
+    currentState?.phase === 'night' &&
+    currentState?.me?.eyesClosed &&
+    !PUBLIC_NIGHT_EVENTS.has(evt.type)
+  ) {
+    return;
+  }
   scene.playDiegeticEvent(evt);
   if (evt.type === 'gunshot') sound.playGunshot();
   else if (evt.type === 'throw_potion') sound.playPotionSplash();
@@ -335,11 +406,151 @@ socket.on('diegetic_event', (evt: DiegeticEvent) => {
   else if (evt.type === 'wolf_howl') sound.playWolfHowl();
   else if (evt.type === 'gallows_hang') sound.playExecutionSequence();
   else if (evt.type === 'night_death_slash') sound.playNightSlash();
+  else if (evt.type === 'poison_death') sound.playPoisonDeath();
+  else if (evt.type === 'heart_break') sound.playHeartBreak();
+  else if (evt.type === 'soul_ascend') sound.playSoulAscend();
+  else if (evt.type === 'thunder_storm') sound.playThunderCrack();
+  else if (evt.type === 'reveal_flash' || evt.type === 'seer_spark') sound.playSkillCast('neutral');
   else if (evt.type === 'sleep_chime') sound.playSleepChime();
   else if (evt.type === 'verdict_guilty') sound.playVerdictVote(true);
   else if (evt.type === 'verdict_innocent') sound.playVerdictVote(false);
   else if (evt.type === 'crown_pass') sound.playCrownChime();
 });
+
+// =========================================================================
+// CINEMATIC CARD OVERLAYS (Role Deal/Flip Ceremony, Death Fate Cards, Skill Flare)
+// =========================================================================
+function clearTimerList(list: ReturnType<typeof setTimeout>[]) {
+  while (list.length > 0) clearTimeout(list.pop()!);
+}
+
+function hideRoleDealCeremony() {
+  clearTimerList(ceremonyTimers);
+  elCardCeremony.classList.add('hidden');
+  elCardCeremony.classList.remove('is-flipped', 'faction-villager', 'faction-werewolf', 'faction-neutral');
+  elCeremonyFlipCard.classList.remove('is-flipped', 'is-shaking');
+}
+
+function showRoleDealCeremony(snapshot: GameStateSnapshot) {
+  const me = snapshot.me;
+  if (!me) return;
+  hideRoleDealCeremony();
+
+  const role = getRole(me.displayRoleId);
+  const fm = FACTION_META[me.faction];
+
+  elCeremonyBack.innerHTML = renderCardBackHtml('LÁ BÀI SỐ PHẬN');
+  elCeremonyFront.innerHTML = renderComicRoleCard(role, { foil: true });
+
+  // Show pack / twins / lover note below card if any
+  if (me.partnerIds.length > 0) {
+    const names = me.partnerIds
+      .map((id) => snapshot.players.find((pl) => pl.id === id)?.name || '')
+      .filter(Boolean)
+      .join(', ');
+    elCeremonyPartnerNote.textContent = `🤝 ${me.partnerLabel || 'Đồng đội'}: ${names}`;
+    elCeremonyPartnerNote.classList.remove('hidden');
+  } else {
+    elCeremonyPartnerNote.classList.add('hidden');
+  }
+
+  elCardCeremony.classList.add(fm.cssClass);
+  elCardCeremony.classList.remove('hidden');
+  sound.playCardDealCeremony(me.faction);
+
+  ceremonyTimers.push(
+    setTimeout(() => {
+      elCeremonyFlipCard.classList.add('is-shaking');
+    }, 680)
+  );
+  ceremonyTimers.push(
+    setTimeout(() => {
+      elCeremonyFlipCard.classList.remove('is-shaking');
+      elCeremonyFlipCard.classList.add('is-flipped');
+      elCardCeremony.classList.add('is-flipped');
+      const frontCard = elCeremonyFront.querySelector('.indie-card') as HTMLElement | null;
+      attachCard3DTilt(frontCard, 12);
+    }, 1080)
+  );
+}
+
+function hideDeathFateCards() {
+  clearTimerList(deathCardTimers);
+  elDeathOverlay.classList.add('hidden');
+  elDeathCardsRow.innerHTML = '';
+}
+
+function scheduleDeathFateCards(
+  eyebrow: string,
+  victims: { name: string; roleId: string | null; cause: DeathCause }[],
+  delayMs: number
+) {
+  hideDeathFateCards();
+  if (victims.length === 0) return;
+
+  deathCardTimers.push(
+    setTimeout(() => {
+      elDeathEyebrow.textContent = eyebrow;
+      elDeathCardsRow.innerHTML = victims
+        .map((v, i) => {
+          const stamp = DEATH_STAMP_META[v.cause || 'night'] || DEATH_STAMP_META.night;
+          const frontHtml = v.roleId
+            ? renderComicRoleCard(getRole(v.roleId), { foil: true })
+            : renderMysteryDeadCardHtml(v.name);
+          return `
+            <div class="death-fate-slot">
+              <div class="death-victim-name">${escapeHtml(v.name)}</div>
+              <div class="death-flip-stage">
+                <div class="flip-card-3d" id="death-flip-${i}">
+                  <div class="flip-card-face flip-card-back">${renderCardBackHtml('BẢN ÁN TỬ VONG')}</div>
+                  <div class="flip-card-face flip-card-front">${frontHtml}</div>
+                </div>
+                <div class="death-ink-stamp ${stamp.cssClass}" id="death-stamp-${i}">${stamp.label}</div>
+              </div>
+            </div>
+          `;
+        })
+        .join('');
+
+      elDeathOverlay.classList.remove('hidden');
+
+      victims.forEach((_, i) => {
+        deathCardTimers.push(
+          setTimeout(() => {
+            document.getElementById(`death-flip-${i}`)?.classList.add('is-flipped');
+            sound.playCardFlip();
+          }, 240 + i * 220)
+        );
+        deathCardTimers.push(
+          setTimeout(() => {
+            document.getElementById(`death-stamp-${i}`)?.classList.add('is-stamped');
+            sound.playGavel();
+          }, 820 + i * 220)
+        );
+      });
+    }, delayMs)
+  );
+}
+
+function showSkillCastFlare(roleId: string, actionText: string) {
+  const role = getRole(roleId);
+  const fm = FACTION_META[role.faction];
+  if (skillFlareTimer) clearTimeout(skillFlareTimer);
+
+  elSkillFlare.className = `skill-cast-flare ${fm.cssClass}`;
+  elSkillFlare.innerHTML = `
+    ${renderCardAtlasArt(role.cardCode, role.name, 'skill-flare-art')}
+    <div class="skill-flare-text">
+      <strong>${escapeHtml(role.name)}</strong>
+      <small>${escapeHtml(actionText)}</small>
+    </div>
+  `;
+  // Restart animation cleanly
+  void elSkillFlare.offsetWidth;
+  skillFlareTimer = setTimeout(() => {
+    elSkillFlare.classList.add('hidden');
+  }, 2050);
+}
 
 // =========================================================================
 // 3D CLICK INTERACTION (Point, Vote, Night Skill Target, Day Ability, Hunter, Mayor)
@@ -349,9 +560,12 @@ function handleClick3DPlayer(targetId: string) {
   const me = currentState.me;
   if (!me || me.eyesClosed) return;
 
+  const targetName = currentState.players.find((p) => p.id === targetId)?.name || 'Mục tiêu';
+
   // Hunter / Wolf Hunter revenge shot!
   if (currentState.phase === 'hunter_revenge' && currentState.revengeShooterId === currentState.myPlayerId) {
     socket.emit('hunter_shot', { targetId });
+    showSkillCastFlare(me.displayRoleId, `🔫 Nổ phát súng cuối vào ${targetName}!`);
     sound.playGunshot();
     return;
   }
@@ -359,6 +573,7 @@ function handleClick3DPlayer(targetId: string) {
   // Dying Mayor / Sheriff silent crown succession!
   if (currentState.phase === 'mayor_heir' && currentState.mayorHeirPickerId === currentState.myPlayerId) {
     socket.emit('mayor_heir', { targetId });
+    showSkillCastFlare(me.displayRoleId, `👑 Trao lại vương miện cho ${targetName}`);
     sound.playCrownChime();
     return;
   }
@@ -366,10 +581,12 @@ function handleClick3DPlayer(targetId: string) {
   // Day targeted active ability (Jailer, Exposer, Assassin Wolf)
   if (dayAbilityPending) {
     dayAbilityPending = false;
+    scene.playLocalSkillCast([targetId], me.roleId);
+    showSkillCastFlare(me.displayRoleId, `⚡ Kích hoạt kỹ năng lên ${targetName}`);
+    sound.playSkillCast(me.faction);
     socket.emit('day_ability', { targetId }, (res: { ok: boolean; error?: string }) => {
       if (!res.ok && res.error) alert(res.error);
     });
-    sound.playPoint();
     renderHudActionStrip();
     return;
   }
@@ -411,6 +628,8 @@ function handleClick3DPlayer(targetId: string) {
 // =========================================================================
 function renderUI() {
   if (!currentState) {
+    hideRoleDealCeremony();
+    hideDeathFateCards();
     elTitleScreen.classList.remove('hidden');
     elLobbyScreen.classList.add('hidden');
     elGameHud.classList.add('hidden');
@@ -425,6 +644,8 @@ function renderUI() {
   elTitleScreen.classList.add('hidden');
 
   if (currentState.phase === 'lobby') {
+    hideRoleDealCeremony();
+    hideDeathFateCards();
     elLobbyScreen.classList.remove('hidden');
     elGameHud.classList.add('hidden');
     elReticle.classList.add('hidden');
@@ -445,6 +666,8 @@ function renderUI() {
   renderPhaseBanner();
 
   if (currentState.phase === 'game_over' && currentState.winner) {
+    hideRoleDealCeremony();
+    hideDeathFateCards();
     renderGameOver();
   } else {
     elGameoverModal.classList.add('hidden');
@@ -662,7 +885,9 @@ function renderGameHud() {
       thumbEl.style.backgroundPosition = coords.bgPos;
       document.getElementById('peek-role-name')!.textContent = dispRole.name;
       document.getElementById('peek-faction-dot')!.className = `faction-dot ${fm.cssClass}`;
-      document.getElementById('peek-card-detail')!.innerHTML = renderComicRoleCard(dispRole);
+      const peekDetail = document.getElementById('peek-card-detail')!;
+      peekDetail.innerHTML = renderComicRoleCard(dispRole, { foil: true });
+      attachCard3DTilt(peekDetail.querySelector('.indie-card') as HTMLElement | null, 11);
     }
     document.getElementById('peek-card-detail')!.classList.toggle('hidden', !peekingCard);
 
@@ -1333,10 +1558,38 @@ document.getElementById('btn-action-self')!.addEventListener('click', () => {
   handleClick3DPlayer(currentState.myPlayerId);
 });
 
+// Card Ceremony & Death Fate Card dismiss buttons
+document.getElementById('btn-ceremony-dismiss')!.addEventListener('click', () => {
+  sound.playCardFlip();
+  hideRoleDealCeremony();
+});
+elCardCeremony.addEventListener('click', (e) => {
+  if (e.target === elCardCeremony && elCardCeremony.classList.contains('is-flipped')) {
+    sound.playCardFlip();
+    hideRoleDealCeremony();
+  }
+});
+document.getElementById('btn-death-overlay-close')!.addEventListener('click', () => {
+  sound.playClick();
+  hideDeathFateCards();
+});
+
 document.getElementById('btn-action-confirm')!.addEventListener('click', () => {
   if (!currentState?.me) return;
-  scene.triggerFirstPersonAction();
-  sound.playCardFlip();
+  const me = currentState.me;
+  const targetNames = selectedNightTargets
+    .map((id) => currentState!.players.find((p) => p.id === id)?.name || '')
+    .filter(Boolean)
+    .join(' & ');
+  const subLabel = me.availableSubModes?.find((m) => m.id === selectedSubModeId)?.label;
+  const flareText = targetNames
+    ? `${subLabel ? `${subLabel} → ` : '✨ Tác động lên '}${targetNames}`
+    : subLabel || '✨ Đã kích hoạt kỹ năng đêm!';
+
+  scene.playLocalSkillCast(selectedNightTargets, me.roleId);
+  showSkillCastFlare(me.displayRoleId, flareText);
+  sound.playSkillCast(me.faction);
+
   socket.emit(
     'night_action',
     { subMode: selectedSubModeId, targets: selectedNightTargets },
@@ -1351,6 +1604,8 @@ document.getElementById('btn-day-ability')!.addEventListener('click', () => {
   const rId = currentState.me.roleId;
   if (rId === 'herald' || rId === 'judge' || rId === 'peacemaker') {
     const customText = rId === 'herald' ? prompt('Nhập tuyên bố công khai gửi cả làng:') || undefined : undefined;
+    showSkillCastFlare(currentState.me.displayRoleId, '⚡ Đã kích hoạt quyền năng ban ngày!');
+    sound.playSkillCast(currentState.me.faction);
     socket.emit('day_ability', { text: customText });
   } else {
     dayAbilityPending = !dayAbilityPending;
@@ -1433,9 +1688,19 @@ document.getElementById('btn-gameover-codex')!.addEventListener('click', () => c
 window.addEventListener('keydown', (e) => {
   const tag = (e.target as HTMLElement)?.tagName;
   if (tag === 'INPUT' || tag === 'TEXTAREA') return;
-  if (e.code === 'Escape' && !elRulesModal.classList.contains('hidden')) {
-    closeRulesModal();
-    return;
+  if (e.code === 'Escape') {
+    if (!elCardCeremony.classList.contains('hidden')) {
+      hideRoleDealCeremony();
+      return;
+    }
+    if (!elDeathOverlay.classList.contains('hidden')) {
+      hideDeathFateCards();
+      return;
+    }
+    if (!elRulesModal.classList.contains('hidden')) {
+      closeRulesModal();
+      return;
+    }
   }
   if (!currentState || currentState.phase === 'lobby') return;
 

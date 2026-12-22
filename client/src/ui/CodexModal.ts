@@ -1,6 +1,7 @@
 import { Faction, RoleDefinition } from '../../../shared/types';
 import { getRole, ROLES } from '../../../shared/roles';
 import {
+  attachCard3DTilt,
   escapeHtml,
   FACTION_META,
   highlightAbilityText,
@@ -103,8 +104,14 @@ export class CodexModal {
           const qty = deckCounts.get(r.id) || 0;
           return `
           <div class="card-inspector-overlay" id="codex-inspector-backdrop">
-            <div class="card-inspector-sheet">
-              ${renderCardAtlasArt(r.cardCode, r.name, 'inspector-card-art')}
+            <div class="card-inspector-sheet ${fm.cssClass}">
+              <div class="inspector-tilt-stage">
+                <div class="inspector-foil-card ${fm.cssClass}" id="codex-inspector-foil">
+                  ${renderCardAtlasArt(r.cardCode, r.name, 'inspector-card-art')}
+                  <div class="card-foil-glare" aria-hidden="true"></div>
+                </div>
+                <small class="tilt-hint">✨ Di chuột để nghiêng thẻ bài 3D</small>
+              </div>
               <div class="inspector-meta">
                 <span class="faction-pill ${fm.cssClass}" style="align-self:flex-start;">${fm.icon} ${fm.label}</span>
                 <h3>${escapeHtml(r.name)}</h3>
@@ -213,7 +220,8 @@ export class CodexModal {
 
     this.bindGridCardClicks();
 
-    // Inspector events
+    // Inspector events + interactive 3D foil tilt
+    attachCard3DTilt(this.host.querySelector('#codex-inspector-foil') as HTMLElement | null, 15);
     this.host.querySelector('#codex-inspector-backdrop')?.addEventListener('click', (e) => {
       if ((e.target as HTMLElement).id === 'codex-inspector-backdrop') {
         this.inspectingRole = null;

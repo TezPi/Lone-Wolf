@@ -62,16 +62,22 @@ export class CampfireScene {
   private fpAvatarKey = '';
   private activeVfx: ActiveVfx[] = [];
 
-  // Reusable 3D Trial Spotlight & Low-Poly Wooden Gallows Rig (zero shadow pass!)
+  // Reusable 3D Trial Spotlight & 4-Stage Trapdoor Wooden Gallows Rig (zero shadow pass!)
   private trialRigGroup: THREE.Group;
   private spotlightCone: THREE.Mesh;
   private spotlightConeMat: THREE.MeshBasicMaterial;
   private spotlightPoint: THREE.PointLight;
   private gallowsGroup: THREE.Group;
   private gallowsRopePivot: THREE.Group;
+  private gallowsTrapdoorL: THREE.Group;
+  private gallowsTrapdoorR: THREE.Group;
+  private gallowsLanternPivot: THREE.Group;
   private executionElapsed = 0;
+  private executionRiseBurstFired = false;
   private executionDropBurstFired = false;
+  private executionSoulFired = false;
   private lastTrialFocusKey = '';
+  private cameraShake = 0;
 
   private state: GameStateSnapshot | null = null;
   private hoveredPlayerId: string | null = null;
@@ -139,7 +145,7 @@ export class CampfireScene {
     rebuildSeatStumps(this.mapHandles.seatsGroup, 8, this.currentMapId);
     this.seatCountRendered = 8;
 
-    // Build reusable 3D Trial Spotlight & Gallows Rig (hidden until day_defense / execution!)
+    // Build reusable 3D Trial Spotlight & 4-Stage Trapdoor Gallows Rig
     const builtRig = this.buildTrialAndGallowsRig();
     this.trialRigGroup = builtRig.root;
     this.spotlightCone = builtRig.spotlightCone;
@@ -147,6 +153,9 @@ export class CampfireScene {
     this.spotlightPoint = builtRig.spotlightPoint;
     this.gallowsGroup = builtRig.gallowsGroup;
     this.gallowsRopePivot = builtRig.gallowsRopePivot;
+    this.gallowsTrapdoorL = builtRig.gallowsTrapdoorL;
+    this.gallowsTrapdoorR = builtRig.gallowsTrapdoorR;
+    this.gallowsLanternPivot = builtRig.gallowsLanternPivot;
     this.scene.add(this.trialRigGroup);
 
     this.bindEvents();
@@ -166,61 +175,148 @@ export class CampfireScene {
       depthWrite: false,
       blending: THREE.AdditiveBlending,
     });
-    const spotlightCone = new THREE.Mesh(new THREE.ConeGeometry(1.55, 5.2, 12, 1, true), spotlightConeMat);
-    spotlightCone.position.set(0, 2.6, 0);
+    const spotlightCone = new THREE.Mesh(new THREE.ConeGeometry(1.62, 5.4, 12, 1, true), spotlightConeMat);
+    spotlightCone.position.set(0, 2.7, 0);
     root.add(spotlightCone);
 
-    const spotlightPoint = new THREE.PointLight(0xffd166, 3.6, 8);
-    spotlightPoint.position.set(0, 3.5, 0.35);
+    const spotlightPoint = new THREE.PointLight(0xffd166, 3.6, 8.5);
+    spotlightPoint.position.set(0, 3.6, 0.35);
     root.add(spotlightPoint);
 
-    // Low-poly Indie-Comic Wooden Gallows Post + Beam + Swaying Rope!
+    // Detailed Low-Poly Indie-Comic Wooden Trapdoor Gallows!
     const gallowsGroup = new THREE.Group();
-    const timberMat = toonMat('#5e3d26', { roughness: 0.88 });
-    const ropeMat = toonMat('#d4b072', { roughness: 0.92 });
+    const timberMat = toonMat('#5a3922', { roughness: 0.88 });
+    const plankMat = toonMat('#724b2e', { roughness: 0.9 });
+    const ironMat = toonMat('#2e3138', { metalness: 0.72, roughness: 0.35 });
+    const ropeMat = toonMat('#d9b473', { roughness: 0.92 });
 
-    // Thick base plinth
-    const plinth = withOutline(new THREE.Mesh(new THREE.BoxGeometry(1.4, 0.18, 1.3), timberMat), 1.04);
-    plinth.position.set(0, 0.09, -0.42);
-    gallowsGroup.add(plinth);
+    // Raised wooden scaffold platform framing an open central drop pit!
+    const deckY = 1.06;
+    const legGeo = new THREE.BoxGeometry(0.16, deckY, 0.16);
+    for (const [lx, lz] of [
+      [-0.76, -0.78],
+      [0.76, -0.78],
+      [-0.76, 0.72],
+      [0.76, 0.72],
+    ]) {
+      const leg = withOutline(new THREE.Mesh(legGeo, timberMat), 1.06);
+      leg.position.set(lx, deckY / 2, lz);
+      gallowsGroup.add(leg);
+    }
 
-    // Upright timber post behind the stump
-    const upright = withOutline(new THREE.Mesh(new THREE.BoxGeometry(0.24, 3.85, 0.24), timberMat), 1.05);
-    upright.position.set(0, 1.92, -0.78);
+    // Platform rim beams framing the trapdoor opening
+    const backBeam = withOutline(new THREE.Mesh(new THREE.BoxGeometry(1.76, 0.16, 0.36), timberMat), 1.04);
+    backBeam.position.set(0, deckY, -0.68);
+    const frontBeam = withOutline(new THREE.Mesh(new THREE.BoxGeometry(1.76, 0.16, 0.28), timberMat), 1.04);
+    frontBeam.position.set(0, deckY, 0.68);
+    const sideL = withOutline(new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.16, 1.32), timberMat), 1.04);
+    sideL.position.set(-0.74, deckY, 0);
+    const sideR = withOutline(new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.16, 1.32), timberMat), 1.04);
+    sideR.position.set(0.74, deckY, 0);
+    gallowsGroup.add(backBeam, frontBeam, sideL, sideR);
+
+    // Articulated Hinged Trapdoor Flaps (Swing 82 deg downward on Stage 3!)
+    const gallowsTrapdoorL = new THREE.Group();
+    gallowsTrapdoorL.position.set(-0.58, deckY, 0.02);
+    const flapL = withOutline(new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.09, 1.04), plankMat), 1.04);
+    flapL.position.set(0.28, 0, 0);
+    const hingeL = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.11, 0.16), ironMat);
+    hingeL.position.set(0.06, 0.01, -0.32);
+    const hingeL2 = hingeL.clone();
+    hingeL2.position.z = 0.32;
+    gallowsTrapdoorL.add(flapL, hingeL, hingeL2);
+    gallowsGroup.add(gallowsTrapdoorL);
+
+    const gallowsTrapdoorR = new THREE.Group();
+    gallowsTrapdoorR.position.set(0.58, deckY, 0.02);
+    const flapR = withOutline(new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.09, 1.04), plankMat), 1.04);
+    flapR.position.set(-0.28, 0, 0);
+    const hingeR = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.11, 0.16), ironMat);
+    hingeR.position.set(-0.06, 0.01, -0.32);
+    const hingeR2 = hingeR.clone();
+    hingeR2.position.z = 0.32;
+    gallowsTrapdoorR.add(flapR, hingeR, hingeR2);
+    gallowsGroup.add(gallowsTrapdoorR);
+
+    // Tall notched upright timber post behind platform
+    const upright = withOutline(new THREE.Mesh(new THREE.BoxGeometry(0.26, 4.15, 0.26), timberMat), 1.05);
+    upright.position.set(0, 2.08, -0.78);
     gallowsGroup.add(upright);
 
     // Overhanging horizontal beam stretching above the condemned seat
-    const crossbar = withOutline(new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.22, 1.35), timberMat), 1.05);
-    crossbar.position.set(0, 3.74, -0.25);
+    const crossbar = withOutline(new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.24, 1.56), timberMat), 1.05);
+    crossbar.position.set(0, 4.02, -0.14);
     gallowsGroup.add(crossbar);
 
-    // Angled diagonal wooden brace
-    const brace = withOutline(new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.82, 0.14), timberMat), 1.06);
-    brace.position.set(0, 3.38, -0.52);
+    // Angled diagonal wooden support brace + iron bracket
+    const brace = withOutline(new THREE.Mesh(new THREE.BoxGeometry(0.15, 0.92, 0.15), timberMat), 1.06);
+    brace.position.set(0, 3.62, -0.5);
     brace.rotation.x = Math.PI / 4;
-    gallowsGroup.add(brace);
+    const ironCollar = new THREE.Mesh(new THREE.BoxGeometry(0.3, 0.28, 0.32), ironMat);
+    ironCollar.position.set(0, 4.02, -0.76);
+    gallowsGroup.add(brace, ironCollar);
 
-    // Hanging braided rope + knot loop attached to overhang tip
+    // Swaying Wrought-Iron Executioner Lantern hanging from crossbar front!
+    const gallowsLanternPivot = new THREE.Group();
+    gallowsLanternPivot.position.set(0.22, 3.92, 0.56);
+    const chain = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.018, 0.36, 4), ironMat);
+    chain.position.y = -0.18;
+    const lantCap = new THREE.Mesh(new THREE.ConeGeometry(0.16, 0.14, 5), ironMat);
+    lantCap.position.y = -0.38;
+    const lantGlass = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.11, 0.09, 0.24, 6),
+      new THREE.MeshBasicMaterial({ color: 0xff7b29 })
+    );
+    lantGlass.position.y = -0.54;
+    const lantHalo = new THREE.Mesh(
+      new THREE.SphereGeometry(0.26, 6, 5),
+      new THREE.MeshBasicMaterial({
+        color: 0xff5a1f,
+        transparent: true,
+        opacity: 0.34,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      })
+    );
+    lantHalo.position.y = -0.54;
+    gallowsLanternPivot.add(chain, lantCap, lantGlass, lantHalo);
+    gallowsGroup.add(gallowsLanternPivot);
+
+    // Hanging braided rope + coiled knot + noose attached to overhang tip
     const gallowsRopePivot = new THREE.Group();
-    gallowsRopePivot.position.set(0, 3.64, 0.04);
+    gallowsRopePivot.position.set(0, 3.92, 0.04);
 
-    const ropeLine = withOutline(new THREE.Mesh(new THREE.CylinderGeometry(0.036, 0.036, 1.25, 6), ropeMat), 1.08);
-    ropeLine.position.y = -0.62;
+    const ropeCoil = withOutline(new THREE.Mesh(new THREE.TorusGeometry(0.14, 0.045, 5, 8), ropeMat), 1.07);
+    ropeCoil.rotation.y = Math.PI / 2;
+    gallowsRopePivot.add(ropeCoil);
+
+    const ropeLine = withOutline(new THREE.Mesh(new THREE.CylinderGeometry(0.038, 0.038, 1.38, 6), ropeMat), 1.08);
+    ropeLine.position.y = -0.69;
     gallowsRopePivot.add(ropeLine);
 
-    const ropeKnot = withOutline(new THREE.Mesh(new THREE.CylinderGeometry(0.068, 0.068, 0.18, 6), ropeMat), 1.08);
-    ropeKnot.position.y = -1.2;
+    const ropeKnot = withOutline(new THREE.Mesh(new THREE.CylinderGeometry(0.072, 0.072, 0.2, 6), ropeMat), 1.08);
+    ropeKnot.position.y = -1.32;
     gallowsRopePivot.add(ropeKnot);
 
-    const nooseLoop = new THREE.Mesh(new THREE.TorusGeometry(0.18, 0.034, 5, 10), ropeMat);
-    nooseLoop.position.y = -1.36;
+    const nooseLoop = new THREE.Mesh(new THREE.TorusGeometry(0.18, 0.036, 5, 10), ropeMat);
+    nooseLoop.position.y = -1.48;
     gallowsRopePivot.add(nooseLoop);
 
     gallowsGroup.add(gallowsRopePivot);
     gallowsGroup.visible = false;
     root.add(gallowsGroup);
 
-    return { root, spotlightCone, spotlightConeMat, spotlightPoint, gallowsGroup, gallowsRopePivot };
+    return {
+      root,
+      spotlightCone,
+      spotlightConeMat,
+      spotlightPoint,
+      gallowsGroup,
+      gallowsRopePivot,
+      gallowsTrapdoorL,
+      gallowsTrapdoorR,
+      gallowsLanternPivot,
+    };
   }
 
   public dispose() {
@@ -281,7 +377,9 @@ export class CampfireScene {
     // Reset execution animation clock & gently pan camera toward accused on defense/execution!
     if (snapshot.phase === 'execution' && prevPhase !== 'execution') {
       this.executionElapsed = 0;
+      this.executionRiseBurstFired = false;
       this.executionDropBurstFired = false;
+      this.executionSoulFired = false;
     }
     if (
       snapshot.trial &&
@@ -331,11 +429,12 @@ export class CampfireScene {
           this.camera.add(this.fpHands.root);
         }
 
-        // Equip held item & role card texture
+        // Equip held item & role card texture + faction rim glow
         this.fpHands.setHeldItem(p.heldItem);
         if (snapshot.me) {
           const dispRole = getRole(snapshot.me.displayRoleId);
           this.fpHands.setCardTexture(dispRole.cardCode);
+          this.fpHands.setCardFaction(snapshot.me.faction);
         }
       }
 
@@ -389,6 +488,49 @@ export class CampfireScene {
     }
   }
 
+  public addCameraShake(amount: number) {
+    this.cameraShake = Math.min(0.24, Math.max(this.cameraShake, amount));
+  }
+
+  public playLocalSkillCast(targetIds: string[], roleId: string) {
+    if (!this.state) return;
+    const role = getRole(roleId);
+    const total = Math.max(4, this.state.players.length);
+    const me = this.state.players.find((p) => p.id === this.state!.myPlayerId);
+    const start = me
+      ? this.getSeatWorldPos(me.seatIndex, total).setY(1.42)
+      : new THREE.Vector3(0, 1.4, 0);
+    const hex = role.faction === 'werewolf' ? 0xff4d54 : role.faction === 'neutral' ? 0x5cc8ff : 0x38d975;
+
+    this.fpHands?.triggerActionSwing();
+    for (const tid of targetIds) {
+      const tp = this.state.players.find((p) => p.id === tid);
+      if (!tp) continue;
+      const end = this.getSeatWorldPos(tp.seatIndex, total).setY(1.42);
+      if (role.category === 'info') {
+        this.activeVfx.push(spawnDiegeticVfx(this.scene, 'truth_beam', start, end, 0x5cc8ff, 1.25));
+      } else if (role.category === 'protect') {
+        this.activeVfx.push(spawnDiegeticVfx(this.scene, 'holy_shield', start, end, 0x38d975, 1.25));
+      } else if (role.category === 'kill') {
+        if (role.heldItem === 'musket') {
+          this.activeVfx.push(spawnDiegeticVfx(this.scene, 'gunshot', start, end, 0xffd166, 0.9));
+        } else if (role.heldItem === 'potion_dual' || role.heldItem === 'poison_vial') {
+          this.activeVfx.push(spawnDiegeticVfx(this.scene, 'potion', start, end, 0x9b5de5, 1.15));
+        } else {
+          this.activeVfx.push(spawnDiegeticVfx(this.scene, 'claw_slash', start, end, 0xff4d54, 1.05));
+        }
+      } else if (role.category === 'control') {
+        if (role.heldItem === 'frost_orb') {
+          this.activeVfx.push(spawnDiegeticVfx(this.scene, 'frost_shatter', start, end, 0x72efdd, 1.2));
+        } else {
+          this.activeVfx.push(spawnDiegeticVfx(this.scene, 'curse_vortex', start, end, 0xc77dff, 1.3));
+        }
+      } else {
+        this.activeVfx.push(spawnDiegeticVfx(this.scene, 'potion', start, end, hex, 1.1));
+      }
+    }
+  }
+
   public playDiegeticEvent(evt: DiegeticEvent) {
     if (!this.state) return;
     const total = Math.max(4, this.state.players.length);
@@ -406,57 +548,78 @@ export class CampfireScene {
     switch (evt.type) {
       case 'throw_potion': {
         const hex = evt.color ? new THREE.Color(evt.color).getHex() : 0x2ead5b;
-        this.activeVfx.push(spawnDiegeticVfx(this.scene, 'projectile', start, end, hex, 0.85));
-        this.activeVfx.push(spawnDiegeticVfx(this.scene, 'burst', end, end, hex, 0.9));
+        this.activeVfx.push(spawnDiegeticVfx(this.scene, 'potion', start, end, hex, 1.25));
         break;
       }
       case 'gunshot':
-        this.activeVfx.push(spawnDiegeticVfx(this.scene, 'beam', start, end, 0xffd166, 0.35));
-        this.activeVfx.push(spawnDiegeticVfx(this.scene, 'burst', end, end, 0xff5a5f, 0.8));
+        this.activeVfx.push(spawnDiegeticVfx(this.scene, 'gunshot', start, end, 0xffd166, 0.95));
+        this.addCameraShake(0.11);
         break;
       case 'douse_oil':
-        this.activeVfx.push(spawnDiegeticVfx(this.scene, 'projectile', start, end, 0x1c1917, 0.75));
+        this.activeVfx.push(spawnDiegeticVfx(this.scene, 'oil_splash', start, end, 0x1c1722, 1.15));
         break;
       case 'fire_burst':
-        this.activeVfx.push(spawnDiegeticVfx(this.scene, 'burst', end, end, 0xff6b1a, 1.1));
+        this.activeVfx.push(spawnDiegeticVfx(this.scene, 'fire_pillar', start, end, 0xff6b1a, 1.45));
+        this.addCameraShake(0.09);
         break;
       case 'frost_freeze':
-        this.activeVfx.push(spawnDiegeticVfx(this.scene, 'burst', end, end, 0x72efdd, 1.0));
+        this.activeVfx.push(spawnDiegeticVfx(this.scene, 'frost_shatter', start, end, 0x72efdd, 1.25));
         break;
       case 'curse_cast':
-        this.activeVfx.push(spawnDiegeticVfx(this.scene, 'projectile', start, end, 0xc77dff, 0.9));
+        this.activeVfx.push(spawnDiegeticVfx(this.scene, 'curse_vortex', start, end, 0xc77dff, 1.45));
         break;
       case 'shield_glow':
-        this.activeVfx.push(spawnDiegeticVfx(this.scene, 'burst', end, end, 0x52d17c, 0.85));
+        this.activeVfx.push(spawnDiegeticVfx(this.scene, 'holy_shield', start, end, 0x38d975, 1.35));
         break;
       case 'heart_link':
-        this.activeVfx.push(spawnDiegeticVfx(this.scene, 'beam', start, end, 0xff5c8a, 1.4));
+        this.activeVfx.push(spawnDiegeticVfx(this.scene, 'beam', start, end, 0xff5c8a, 1.45));
+        this.activeVfx.push(spawnDiegeticVfx(this.scene, 'heart_bloom', start, start, 0xff5c8a, 1.35));
+        this.activeVfx.push(spawnDiegeticVfx(this.scene, 'heart_bloom', end, end, 0xff5c8a, 1.35));
+        break;
+      case 'heart_break':
+        this.activeVfx.push(spawnDiegeticVfx(this.scene, 'heart_bloom', end, end, 0xff2a6d, 1.5));
+        this.addCameraShake(0.07);
         break;
       case 'flute_notes':
-        this.activeVfx.push(spawnDiegeticVfx(this.scene, 'projectile', start, end, 0xf5c542, 0.95));
+        this.activeVfx.push(spawnDiegeticVfx(this.scene, 'music_wave', start, end, 0xf5c542, 1.4));
         break;
       case 'reveal_flash':
-        this.activeVfx.push(spawnDiegeticVfx(this.scene, 'burst', end, end, 0xf5c542, 1.1));
+      case 'seer_spark':
+        this.activeVfx.push(spawnDiegeticVfx(this.scene, 'truth_beam', start, end, 0xf5c542, 1.45));
         break;
-      case 'night_death_slash': {
-        // Dramatic crimson claw slash & spectral burst over Dawn night victim!
-        const slashA = end.clone().add(new THREE.Vector3(-0.55, 0.5, 0));
-        const slashB = end.clone().add(new THREE.Vector3(0.55, -0.45, 0));
-        const slashC = end.clone().add(new THREE.Vector3(0.55, 0.5, 0));
-        const slashD = end.clone().add(new THREE.Vector3(-0.55, -0.45, 0));
-        this.activeVfx.push(spawnDiegeticVfx(this.scene, 'beam', slashA, slashB, 0xd9383a, 0.65));
-        this.activeVfx.push(spawnDiegeticVfx(this.scene, 'beam', slashC, slashD, 0xff5a5f, 0.65));
-        this.activeVfx.push(spawnDiegeticVfx(this.scene, 'burst', end, end, 0xd9383a, 1.25));
+      case 'night_death_slash':
+        this.activeVfx.push(spawnDiegeticVfx(this.scene, 'claw_slash', start, end, 0xd9383a, 1.35));
+        this.addCameraShake(0.12);
         break;
-      }
+      case 'poison_death':
+        this.activeVfx.push(spawnDiegeticVfx(this.scene, 'poison_cloud', start, end, 0x9ef01a, 1.5));
+        this.addCameraShake(0.06);
+        break;
+      case 'soul_ascend':
+        this.activeVfx.push(spawnDiegeticVfx(this.scene, 'soul_ascend', end, end, 0x80ffea, 2.35));
+        break;
+      case 'bell_ring':
+        this.activeVfx.push(spawnDiegeticVfx(this.scene, 'shockwave', start, new THREE.Vector3(0, 0.14, 0), 0xf5c542, 1.25));
+        break;
+      case 'bear_growl':
+        this.activeVfx.push(spawnDiegeticVfx(this.scene, 'shockwave', start, start, 0xff7b29, 1.2));
+        this.addCameraShake(0.08);
+        break;
+      case 'thunder_storm':
+        this.activeVfx.push(spawnDiegeticVfx(this.scene, 'lightning_bolt', start, new THREE.Vector3(1.2, 0, -1.0), 0xcaf0f8, 0.95));
+        this.addCameraShake(0.14);
+        break;
       case 'gallows_hang':
         this.executionElapsed = 0;
+        this.executionRiseBurstFired = false;
         this.executionDropBurstFired = false;
-        this.activeVfx.push(spawnDiegeticVfx(this.scene, 'burst', end, end, 0xd9383a, 0.8));
+        this.executionSoulFired = false;
+        this.activeVfx.push(spawnDiegeticVfx(this.scene, 'wood_splinters', end, end.clone().setY(0.35), 0x8c5e3c, 1.1));
+        this.addCameraShake(0.06);
         break;
       case 'crown_pass':
         this.activeVfx.push(spawnDiegeticVfx(this.scene, 'projectile', start, end, 0xf5c542, 0.95));
-        this.activeVfx.push(spawnDiegeticVfx(this.scene, 'burst', end, end, 0xf5c542, 1.0));
+        this.activeVfx.push(spawnDiegeticVfx(this.scene, 'truth_beam', start, end, 0xf5c542, 1.45));
         break;
       default:
         break;
@@ -639,7 +802,7 @@ export class CampfireScene {
       Boolean(this.state?.atmosphere.bloodMoon)
     );
 
-    // Update 3D Trial Overhead Spotlight & Low-Poly Wooden Gallows!
+    // Update 3D Trial Overhead Spotlight & 4-Stage Trapdoor Wooden Gallows!
     let hangProgress = 0;
     const trialAccusedId = this.state?.trial?.accusedId || null;
     const showTrialRig = Boolean(
@@ -662,29 +825,69 @@ export class CampfireScene {
         const spotColor = isExec ? 0xd9383a : isLastWords ? 0xff7a22 : 0xffd166;
         this.spotlightConeMat.color.setHex(spotColor);
         this.spotlightConeMat.opacity = isExec
-          ? 0.22 + Math.sin(elapsed * 8) * 0.04
+          ? 0.24 + Math.sin(elapsed * 9) * 0.05
           : 0.14 + Math.sin(elapsed * 3.5) * 0.03;
         this.spotlightPoint.color.setHex(spotColor);
-        this.spotlightPoint.intensity = isExec ? 4.8 : 3.4;
+        this.spotlightPoint.intensity = isExec ? 5.2 : 3.4;
 
         if (isExec) {
           this.executionElapsed += dt;
-          hangProgress = THREE.MathUtils.clamp((this.executionElapsed - 0.85) / 3.4, 0, 1);
+          hangProgress = THREE.MathUtils.clamp(this.executionElapsed / 6.2, 0, 1);
           this.gallowsGroup.visible = true;
-          const rise = THREE.MathUtils.smoothstep(this.executionElapsed, 0, 0.85);
-          this.gallowsGroup.position.y = THREE.MathUtils.lerp(-3.8, 0, rise);
-          const swayAmp = hangProgress > 0.45 ? 0.12 : 0.03;
-          this.gallowsRopePivot.rotation.z = Math.sin(elapsed * 4.2) * swayAmp;
 
-          // Dramatic ghostly soul-burst at the exact drop moment!
-          if (hangProgress >= 0.65 && !this.executionDropBurstFired) {
+          // Stage 1 (0..0.16): Gallows rises out of earth!
+          const rise = THREE.MathUtils.smoothstep(hangProgress, 0.0, 0.16);
+          this.gallowsGroup.position.y = THREE.MathUtils.lerp(-4.2, 0, rise);
+          if (hangProgress >= 0.14 && !this.executionRiseBurstFired) {
+            this.executionRiseBurstFired = true;
+            const groundPos = seatPos.clone().setY(0.2);
+            this.activeVfx.push(spawnDiegeticVfx(this.scene, 'wood_splinters', groundPos, groundPos, 0x724b2e, 1.0));
+            this.addCameraShake(0.05);
+          }
+
+          // Lantern sway accelerates slightly at trapdoor slam
+          const lanternBoost = hangProgress >= 0.40 ? Math.exp(-(hangProgress - 0.40) * 3) * 0.28 : 0.06;
+          this.gallowsLanternPivot.rotation.z = Math.sin(elapsed * 3.6) * (0.08 + lanternBoost);
+
+          // Stage 3 (0.40+): HINGED TRAPDOORS SLAM OPEN 82° DOWNWARD!
+          const doorOpen = THREE.MathUtils.smoothstep(hangProgress, 0.40, 0.435);
+          const doorBounce =
+            hangProgress > 0.435 && hangProgress < 0.56
+              ? Math.sin((hangProgress - 0.435) * 58) * 0.14 * Math.exp(-(hangProgress - 0.435) * 18)
+              : 0;
+          const flapAngle = doorOpen * 1.42 + doorBounce;
+          this.gallowsTrapdoorL.rotation.z = -flapAngle;
+          this.gallowsTrapdoorR.rotation.z = flapAngle;
+
+          // Rope lengthens tautly on drop & swings in dampened pendulum!
+          const ropeStretch = THREE.MathUtils.lerp(0.88, 1.38, THREE.MathUtils.smoothstep(hangProgress, 0.40, 0.47));
+          this.gallowsRopePivot.scale.y = ropeStretch;
+          if (hangProgress >= 0.40) {
+            const damp = Math.exp(-(hangProgress - 0.40) * 2.4);
+            this.gallowsRopePivot.rotation.z = Math.sin(elapsed * 4.3) * (0.04 + 0.14 * damp);
+          } else {
+            this.gallowsRopePivot.rotation.z = Math.sin(elapsed * 11) * 0.035;
+          }
+
+          // Stage 3 Impact Burst (p >= 0.41): Splinters + Crimson Shock + Camera Shake!
+          if (hangProgress >= 0.41 && !this.executionDropBurstFired) {
             this.executionDropBurstFired = true;
-            const burstPos = seatPos.clone().setY(2.2);
-            this.activeVfx.push(spawnDiegeticVfx(this.scene, 'burst', burstPos, burstPos, 0xd9383a, 1.3));
-            this.activeVfx.push(spawnDiegeticVfx(this.scene, 'burst', burstPos, burstPos, 0x7df9ff, 1.4));
+            const deckPos = seatPos.clone().setY(1.1);
+            this.activeVfx.push(spawnDiegeticVfx(this.scene, 'wood_splinters', deckPos, deckPos, 0x8c5e3c, 1.15));
+            this.activeVfx.push(spawnDiegeticVfx(this.scene, 'shockwave', seatPos, seatPos.clone().setY(0.15), 0xd9383a, 1.1));
+            this.addCameraShake(0.15);
+          }
+
+          // Stage 4 (p >= 0.54): Luminous Soul Orb Spirals Skyward!
+          if (hangProgress >= 0.54 && !this.executionSoulFired) {
+            this.executionSoulFired = true;
+            const soulPos = seatPos.clone().setY(1.85);
+            this.activeVfx.push(spawnDiegeticVfx(this.scene, 'soul_ascend', soulPos, soulPos, 0x80ffea, 2.5));
           }
         } else {
           this.gallowsGroup.visible = false;
+          this.gallowsTrapdoorL.rotation.z = 0;
+          this.gallowsTrapdoorR.rotation.z = 0;
         }
       } else {
         this.trialRigGroup.visible = false;
@@ -693,6 +896,16 @@ export class CampfireScene {
       this.trialRigGroup.visible = false;
       this.gallowsGroup.visible = false;
     }
+
+    // Decay subtle impact camera shake
+    if (this.cameraShake > 0.001) {
+      this.cameraShake = Math.max(0, this.cameraShake - dt * 2.6);
+    } else {
+      this.cameraShake = 0;
+    }
+    const shakeX = this.cameraShake > 0 ? (Math.random() - 0.5) * this.cameraShake : 0;
+    const shakeY = this.cameraShake > 0 ? (Math.random() - 0.5) * this.cameraShake : 0;
+    const shakeRoll = this.cameraShake > 0 ? (Math.random() - 0.5) * this.cameraShake * 0.8 : 0;
 
     // Position Camera: Lobby Showcase Orbit vs First-Person Seated POV!
     const isLobby = !this.state || this.state.phase === 'lobby';
@@ -708,16 +921,34 @@ export class CampfireScene {
         const seatPos = this.getSeatWorldPos(me.seatIndex, total);
         this.tmpInward.copy(seatPos).normalize().multiplyScalar(-0.12);
         const isMeHanging = phase === 'execution' && trialAccusedId === me.id;
-        const fpLiftY = isMeHanging ? THREE.MathUtils.smoothstep(hangProgress, 0.08, 0.58) * 1.05 : 0;
-        const fpRoll = isMeHanging ? Math.sin(elapsed * 4.2) * (hangProgress > 0.45 ? 0.14 : 0.04) : 0;
-        const fpPitchOffset = isMeHanging ? -0.18 * hangProgress : 0;
+        let fpLiftY = 0;
+        let fpRoll = 0;
+        let fpPitchOffset = 0;
+        if (isMeHanging) {
+          if (hangProgress < 0.40) {
+            fpLiftY = THREE.MathUtils.smoothstep(hangProgress, 0.0, 0.16) * 1.16;
+            fpRoll = Math.sin(elapsed * 11) * 0.04;
+            fpPitchOffset = -0.05;
+          } else {
+            const dropT = Math.min(1, (hangProgress - 0.40) / 0.08);
+            const damp = Math.exp(-(hangProgress - 0.40) * 2.4);
+            fpLiftY = THREE.MathUtils.lerp(1.16, 0.64, dropT * dropT);
+            fpRoll = Math.sin(elapsed * 4.3) * (0.04 + 0.16 * damp);
+            fpPitchOffset = -0.22;
+          }
+        }
 
         this.camera.position.set(
-          seatPos.x + this.tmpInward.x,
-          1.62 + fpLiftY + Math.sin(elapsed * 1.8) * 0.014,
+          seatPos.x + this.tmpInward.x + shakeX * 0.35,
+          1.62 + fpLiftY + Math.sin(elapsed * 1.8) * 0.014 + shakeY * 0.35,
           seatPos.z + this.tmpInward.z
         );
-        this.tmpEuler.set(this.relPitch + fpPitchOffset, this.baseSeatYaw + this.relYaw, fpRoll, 'YXZ');
+        this.tmpEuler.set(
+          this.relPitch + fpPitchOffset + shakeY * 0.45,
+          this.baseSeatYaw + this.relYaw + shakeX * 0.45,
+          fpRoll + shakeRoll,
+          'YXZ'
+        );
         this.camera.quaternion.setFromEuler(this.tmpEuler);
 
         if (this.fpHands) {
@@ -777,6 +1008,7 @@ export class CampfireScene {
           hangProgress,
           isOnStand,
           verdictVote: p.verdictVote,
+          deathCause: p.deathCause,
           lookYaw: p.lookYaw,
           lookPitch: p.lookPitch,
           speaking: p.speaking,
@@ -790,7 +1022,12 @@ export class CampfireScene {
         // Project 3D head position to 2D screen for diegetic floating nameplate & speech bubbles!
         if (rig.root.visible && !isLobby) {
           this.tmpVec.copy(rig.root.position);
-          this.tmpVec.y += isHanging ? 2.38 + THREE.MathUtils.smoothstep(hangProgress, 0.08, 0.58) * 1.05 : 2.38;
+          const tagYOffset = isHanging
+            ? hangProgress < 0.40
+              ? 2.38 + THREE.MathUtils.smoothstep(hangProgress, 0.0, 0.16) * 1.16
+              : 2.38 + THREE.MathUtils.lerp(1.16, 0.64, Math.min(1, (hangProgress - 0.40) / 0.08))
+            : 2.38;
+          this.tmpVec.y += tagYOffset;
           const dist = this.tmpVec.distanceTo(this.camera.position);
           this.tmpVec.project(this.camera);
           const inFront = this.tmpVec.z < 1;
@@ -889,7 +1126,10 @@ export class WardrobePreview {
   }
 
   public setAvatar(config: AvatarConfig) {
-    if (this.rig) this.scene.remove(this.rig.root);
+    if (this.rig) {
+      this.scene.remove(this.rig.root);
+      disposeObject3D(this.rig.root);
+    }
     this.rig = buildLowPolyAvatar(config, 'preview', false);
     this.scene.add(this.rig.root);
   }

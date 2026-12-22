@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { AvatarConfig, DiegeticStatusType, EmoteType, HeldItemType } from '../../../shared/types';
+import { AvatarConfig, DeathCause, DiegeticStatusType, EmoteType, HeldItemType } from '../../../shared/types';
 
 const OUTLINE_MAT = new THREE.MeshBasicMaterial({
   color: 0x141219,
@@ -35,7 +35,13 @@ export function disposeObject3D(root: THREE.Object3D) {
     if (mesh.material) {
       const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
       for (const m of mats) {
-        if (m !== OUTLINE_MAT) m.dispose();
+        if (m !== OUTLINE_MAT) {
+          const matAny = m as THREE.MeshStandardMaterial;
+          if (matAny.map && !matAny.userData?.sharedTexture) {
+            matAny.map.dispose();
+          }
+          m.dispose();
+        }
       }
     }
   });
@@ -50,11 +56,16 @@ export interface AvatarRig {
   rightBrow: THREE.Mesh;
   leftEye: THREE.Mesh;
   rightEye: THREE.Mesh;
+  sleepLidsGroup: THREE.Group;
   deadEyesGroup: THREE.Group;
   tombstoneGroup: THREE.Group;
+  tombCandleFlame: THREE.Mesh;
+  ghostWispsGroup: THREE.Group;
   verdictBadgeGroup: THREE.Group;
   verdictGuiltyMesh: THREE.Mesh;
   verdictInnocentMesh: THREE.Mesh;
+  leftLegPivot: THREE.Group;
+  rightLegPivot: THREE.Group;
   leftArmPivot: THREE.Group;
   rightArmPivot: THREE.Group;
   rightHandMount: THREE.Group;
@@ -67,6 +78,8 @@ export interface AvatarRig {
   avatarKey: string;
   blinkTimer: number;
   phaseOffset: number;
+  wasAlive: boolean;
+  deathElapsed: number;
   // Status sub-references for animation
   candleFlame?: THREE.Mesh;
   curseOrbit?: THREE.Group;
@@ -101,9 +114,10 @@ export function buildLowPolyAvatar(config: AvatarConfig, playerId: string, seate
   root.add(bodyGroup);
 
   // =========================================================================
-  // LEGS (Seated on stump/log or standing in wardrobe preview)
+  // LEGS (Articulated for Seated Rest, Gallows Struggle Kicking & Limp Drop!)
   // =========================================================================
   const legOffsetY = seated ? 0.48 : 0.45;
+  const legPivots: THREE.Group[] = [];
   for (const side of [-1, 1]) {
     const legGroup = new THREE.Group();
     legGroup.position.set(side * 0.17, legOffsetY, 0);
@@ -130,7 +144,9 @@ export function buildLowPolyAvatar(config: AvatarConfig, playerId: string, seate
       legGroup.add(boot);
     }
     bodyGroup.add(legGroup);
+    legPivots.push(legGroup);
   }
+  const [leftLegPivot, rightLegPivot] = legPivots;
 
   // =========================================================================
   // TORSO & CUSTOM OUTFIT
@@ -225,6 +241,14 @@ export function buildLowPolyAvatar(config: AvatarConfig, playerId: string, seate
   nose.position.set(0, 0.24, 0.32);
   headPivot.add(nose);
 
+  // Subtle rosy toy cheeks for cozy miniature charm
+  const cheekMat = makeMat('#E8857A', { roughness: 0.85, transparent: true, opacity: 0.55 });
+  for (const side of [-1, 1]) {
+    const cheek = new THREE.Mesh(new THREE.BoxGeometry(0.095, 0.048, 0.025), cheekMat);
+    cheek.position.set(side * 0.2, 0.2, 0.295);
+    headPivot.add(cheek);
+  }
+
   // Ears
   for (const side of [-1, 1]) {
     const ear = withOutline(new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.16, 0.12), skinMat), 1.08);
@@ -232,15 +256,20 @@ export function buildLowPolyAvatar(config: AvatarConfig, playerId: string, seate
     headPivot.add(ear);
   }
 
-  // Eyes (customizable style)
+  // Eyes (customizable style + glossy white specular catchlight!)
   const eyeScaleY = config.eyeStyle === 'wide' ? 1.25 : config.eyeStyle === 'sharp' ? 0.72 : config.eyeStyle === 'round' ? 1.1 : 0.92;
   const eyeGeo = new THREE.BoxGeometry(0.13, 0.13 * eyeScaleY, 0.05);
-  const pupilGeo = new THREE.BoxGeometry(0.07, 0.08 * eyeScaleY, 0.06);
+  const pupilGeo = new THREE.BoxGeometry(0.072, 0.082 * eyeScaleY, 0.06);
+  const glintGeo = new THREE.BoxGeometry(0.026, 0.026, 0.02);
+  const glintMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
 
   const leftEye = new THREE.Mesh(eyeGeo, eyeWhiteMat);
   leftEye.position.set(-0.14, 0.31, 0.29);
   const leftPupil = new THREE.Mesh(pupilGeo, darkInkMat);
   leftPupil.position.set(0, 0, 0.01);
+  const leftGlint = new THREE.Mesh(glintGeo, glintMat);
+  leftGlint.position.set(-0.018, 0.018, 0.028);
+  leftPupil.add(leftGlint);
   leftEye.add(leftPupil);
   headPivot.add(leftEye);
 
@@ -248,19 +277,36 @@ export function buildLowPolyAvatar(config: AvatarConfig, playerId: string, seate
   rightEye.position.set(0.14, 0.31, 0.29);
   const rightPupil = new THREE.Mesh(pupilGeo, darkInkMat);
   rightPupil.position.set(0, 0, 0.01);
+  const rightGlint = new THREE.Mesh(glintGeo, glintMat);
+  rightGlint.position.set(-0.018, 0.018, 0.028);
+  rightPupil.add(rightGlint);
   rightEye.add(rightPupil);
   headPivot.add(rightEye);
 
+  // Expressive Closed Sleeping Eyelids (crisp curved dark lashes when asleep!)
+  const sleepLidsGroup = new THREE.Group();
+  const sleepLidMat = new THREE.MeshBasicMaterial({ color: 0x1a1722 });
+  for (const side of [-1, 1]) {
+    const lidMain = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.03, 0.04), sleepLidMat);
+    lidMain.position.set(side * 0.14, 0.295, 0.312);
+    const lidWing = new THREE.Mesh(new THREE.BoxGeometry(0.055, 0.024, 0.04), sleepLidMat);
+    lidWing.position.set(side * 0.205, 0.31, 0.312);
+    lidWing.rotation.z = side * 0.45;
+    sleepLidsGroup.add(lidMain, lidWing);
+  }
+  sleepLidsGroup.visible = false;
+  headPivot.add(sleepLidsGroup);
+
   // Comic X-shaped Dead / Hanging Eyes (bold cozy-spooky style!)
   const deadEyesGroup = new THREE.Group();
-  const xBarGeo = new THREE.BoxGeometry(0.15, 0.036, 0.04);
+  const xBarGeo = new THREE.BoxGeometry(0.155, 0.038, 0.04);
   const xMat = new THREE.MeshBasicMaterial({ color: 0x16141a });
   for (const side of [-1, 1]) {
     const bar1 = new THREE.Mesh(xBarGeo, xMat);
-    bar1.position.set(side * 0.14, 0.31, 0.31);
+    bar1.position.set(side * 0.14, 0.31, 0.314);
     bar1.rotation.z = Math.PI / 4;
     const bar2 = new THREE.Mesh(xBarGeo, xMat);
-    bar2.position.set(side * 0.14, 0.31, 0.31);
+    bar2.position.set(side * 0.14, 0.31, 0.314);
     bar2.rotation.z = -Math.PI / 4;
     deadEyesGroup.add(bar1, bar2);
   }
@@ -459,11 +505,12 @@ export function buildLowPolyAvatar(config: AvatarConfig, playerId: string, seate
   }
 
   // =========================================================================
-  // LOW-POLY TOMBSTONE (Rises smoothly beside stump when player dies!)
+  // LOW-POLY MEMORIAL TOMBSTONE (Mossy stone + flickering cyan spirit candle!)
   // =========================================================================
   const tombstoneGroup = new THREE.Group();
   const stoneMat = toonMat('#7a8290', { roughness: 0.92 });
   const stoneDarkMat = toonMat('#4f5662', { roughness: 0.95 });
+  const mossMat = toonMat('#3d6a45', { roughness: 0.92 });
   const slab = withOutline(new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.72, 0.18), stoneMat), 1.06);
   slab.position.set(0.68, 0.36, 0.12);
   slab.rotation.y = -0.25;
@@ -476,9 +523,18 @@ export function buildLowPolyAvatar(config: AvatarConfig, playerId: string, seate
   arch.position.set(0.68, 0.72, 0.12);
   tombstoneGroup.add(arch);
 
-  const baseMound = withOutline(new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.5, 0.12, 7), stoneDarkMat), 1.05);
+  const baseMound = withOutline(new THREE.Mesh(new THREE.CylinderGeometry(0.44, 0.54, 0.13, 7), stoneDarkMat), 1.05);
   baseMound.position.set(0.68, 0.05, 0.12);
   tombstoneGroup.add(baseMound);
+
+  // Moss pads & memorial pebbles
+  const moss1 = new THREE.Mesh(new THREE.DodecahedronGeometry(0.11, 0), mossMat);
+  moss1.scale.set(1.4, 0.5, 1.0);
+  moss1.position.set(0.46, 0.11, 0.22);
+  const moss2 = new THREE.Mesh(new THREE.DodecahedronGeometry(0.08, 0), mossMat);
+  moss2.scale.set(1.2, 0.45, 0.85);
+  moss2.position.set(0.84, 0.74, 0.1);
+  tombstoneGroup.add(moss1, moss2);
 
   const crossMat = new THREE.MeshBasicMaterial({ color: 0x262933 });
   const crossV = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.34, 0.04), crossMat);
@@ -489,9 +545,56 @@ export function buildLowPolyAvatar(config: AvatarConfig, playerId: string, seate
   crossH.rotation.y = -0.25;
   tombstoneGroup.add(crossV, crossH);
 
-  tombstoneGroup.position.y = -0.9;
+  // Tiny flickering cyan memorial candle resting beside the tombstone!
+  const tombWax = withOutline(new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.06, 0.2, 6), toonMat('#f4ead5')), 1.08);
+  tombWax.position.set(0.44, 0.2, 0.34);
+  tombstoneGroup.add(tombWax);
+  const tombCandleFlame = new THREE.Mesh(
+    new THREE.ConeGeometry(0.05, 0.15, 5),
+    new THREE.MeshBasicMaterial({ color: 0x80ffea })
+  );
+  tombCandleFlame.position.set(0.44, 0.36, 0.34);
+  const tombFlameHalo = new THREE.Mesh(
+    new THREE.SphereGeometry(0.12, 6, 5),
+    new THREE.MeshBasicMaterial({
+      color: 0x56cfe1,
+      transparent: true,
+      opacity: 0.32,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    })
+  );
+  tombCandleFlame.add(tombFlameHalo);
+  tombstoneGroup.add(tombCandleFlame);
+
+  tombstoneGroup.position.y = -0.95;
   tombstoneGroup.visible = false;
   root.add(tombstoneGroup);
+
+  // =========================================================================
+  // ORBITING SPIRIT WISPS (Circle around ghosts once their soul rises!)
+  // =========================================================================
+  const ghostWispsGroup = new THREE.Group();
+  ghostWispsGroup.position.set(0, 1.25, 0);
+  const wispCoreMat = new THREE.MeshBasicMaterial({ color: 0xd8ffff, transparent: true, opacity: 0.85 });
+  const wispHaloMat = new THREE.MeshBasicMaterial({
+    color: 0x64dfdf,
+    transparent: true,
+    opacity: 0.32,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+  });
+  for (let i = 0; i < 2; i++) {
+    const wisp = new THREE.Group();
+    const core = new THREE.Mesh(new THREE.OctahedronGeometry(0.075, 0), wispCoreMat);
+    const halo = new THREE.Mesh(new THREE.OctahedronGeometry(0.16, 0), wispHaloMat);
+    wisp.add(core, halo);
+    const a = i * Math.PI;
+    wisp.position.set(Math.cos(a) * 0.72, i === 0 ? 0.2 : -0.15, Math.sin(a) * 0.72);
+    ghostWispsGroup.add(wisp);
+  }
+  ghostWispsGroup.visible = false;
+  root.add(ghostWispsGroup);
 
   // =========================================================================
   // DIEGETIC 3D VERDICT TOKEN (Red Guilty vs Green Innocent during Step 2!)
@@ -550,11 +653,16 @@ export function buildLowPolyAvatar(config: AvatarConfig, playerId: string, seate
     rightBrow,
     leftEye,
     rightEye,
+    sleepLidsGroup,
     deadEyesGroup,
     tombstoneGroup,
+    tombCandleFlame,
+    ghostWispsGroup,
     verdictBadgeGroup,
     verdictGuiltyMesh,
     verdictInnocentMesh,
+    leftLegPivot,
+    rightLegPivot,
     leftArmPivot: leftArm.pivot,
     rightArmPivot: rightArm.pivot,
     rightHandMount: rightArm.mount,
@@ -567,6 +675,8 @@ export function buildLowPolyAvatar(config: AvatarConfig, playerId: string, seate
     avatarKey: JSON.stringify(config),
     blinkTimer: 1.5 + Math.random() * 3,
     phaseOffset: Math.random() * Math.PI * 2,
+    wasAlive: true,
+    deathElapsed: 99,
   };
 }
 
@@ -578,9 +688,11 @@ export function syncDiegeticStatuses(rig: AvatarRig, statuses: DiegeticStatusTyp
   if (rig.currentStatusesKey === key) return;
   rig.currentStatusesKey = key;
 
-  // Clear previous children
+  // Clear and dispose previous children cleanly
   while (rig.statusGroup.children.length > 0) {
-    rig.statusGroup.remove(rig.statusGroup.children[0]);
+    const child = rig.statusGroup.children[0];
+    rig.statusGroup.remove(child);
+    disposeObject3D(child);
   }
   rig.candleFlame = undefined;
   rig.curseOrbit = undefined;
@@ -592,20 +704,28 @@ export function syncDiegeticStatuses(rig: AvatarRig, statuses: DiegeticStatusTyp
 
   for (const st of statuses) {
     if (st === 'candle') {
-      // Floating wax candle above head for Medium / Spirit roles!
+      // Floating wax candle above head for Medium / Spirit roles (zero-light additive halo!)
       const g = new THREE.Group();
       g.position.set(0, 2.22, 0);
       const wax = withOutline(new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.07, 0.28, 6), toonMat('#F6EFE2')), 1.1);
       g.add(wax);
       const flame = new THREE.Mesh(
-        new THREE.ConeGeometry(0.06, 0.16, 5),
+        new THREE.ConeGeometry(0.065, 0.17, 5),
         new THREE.MeshBasicMaterial({ color: 0x7df9ff })
       );
       flame.position.y = 0.22;
+      const halo = new THREE.Mesh(
+        new THREE.SphereGeometry(0.16, 6, 5),
+        new THREE.MeshBasicMaterial({
+          color: 0x7df9ff,
+          transparent: true,
+          opacity: 0.34,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false,
+        })
+      );
+      flame.add(halo);
       g.add(flame);
-      const glow = new THREE.PointLight(0x7df9ff, 1.4, 3.2);
-      glow.position.y = 0.24;
-      g.add(glow);
       rig.candleFlame = flame;
       rig.statusGroup.add(g);
     } else if (st === 'oil') {
@@ -761,6 +881,7 @@ export function animateAvatarRig(
     hangProgress: number;
     isOnStand: boolean;
     verdictVote: 'guilty' | 'innocent' | null;
+    deathCause?: DeathCause;
     lookYaw: number;
     lookPitch: number;
     speaking: boolean;
@@ -773,71 +894,244 @@ export function animateAvatarRig(
 ) {
   const t = elapsed + rig.phaseOffset;
 
-  // Alive vs Ghostly Spirit vs Hanging opacity & tint
+  // Track alive -> dead transition to play cause-specific death collapse!
+  if (state.alive) {
+    rig.wasAlive = true;
+    rig.deathElapsed = 99;
+  } else {
+    if (rig.wasAlive) {
+      rig.wasAlive = false;
+      rig.deathElapsed = state.deathCause === 'lynch' ? 1.65 : 0;
+    } else if (rig.deathElapsed < 10) {
+      rig.deathElapsed += dt;
+    }
+  }
+
   const isGhost = !state.alive;
-  const targetOpacity = isGhost ? 0.36 : state.isHanging && state.hangProgress > 0.72 ? 0.62 : 1;
+  const isDyingAnim = isGhost && !state.isHanging && rig.deathElapsed < 1.65;
+  const dyingT = isDyingAnim ? rig.deathElapsed / 1.65 : 1; // 0..1
+  const deathCause = state.deathCause ?? 'night';
+
+  // Alive vs Dying Flash vs Ghostly Spirit vs Hanging opacity & tint
+  const hangDropped = state.isHanging && state.hangProgress >= 0.42;
+  const hangFading = state.isHanging && state.hangProgress > 0.62;
+  const targetOpacity = isGhost
+    ? isDyingAnim && dyingT < 0.58
+      ? 1
+      : 0.36
+    : hangFading
+      ? 0.54
+      : 1;
+
   for (const m of rig.ghostMaterials) {
-    const shouldTrans = isGhost || (state.isHanging && state.hangProgress > 0.72);
+    const shouldTrans = (isGhost && (!isDyingAnim || dyingT >= 0.55)) || hangFading;
     if (m.transparent !== shouldTrans) {
       m.transparent = shouldTrans;
       m.needsUpdate = true;
     }
-    m.opacity += (targetOpacity - m.opacity) * Math.min(1, dt * 6);
-    if (isGhost) {
+    m.opacity += (targetOpacity - m.opacity) * Math.min(1, dt * 6.5);
+    if (isDyingAnim && dyingT < 0.65) {
+      const flash = Math.max(0, 1 - dyingT / 0.65);
+      if (deathCause === 'poison') {
+        m.emissive.setHex(0x65d91e);
+        m.emissiveIntensity = 0.65 * flash;
+      } else if (deathCause === 'heartbreak') {
+        m.emissive.setHex(0xff477e);
+        m.emissiveIntensity = 0.65 * flash;
+      } else if (deathCause === 'curse') {
+        m.emissive.setHex(0x9d4edd);
+        m.emissiveIntensity = 0.72 * flash;
+      } else if (deathCause === 'hunter' || deathCause === 'day' || deathCause === 'avenger') {
+        m.emissive.setHex(0xff7b29);
+        m.emissiveIntensity = 0.75 * flash;
+      } else {
+        m.emissive.setHex(0xb81422);
+        m.emissiveIntensity = 0.75 * flash;
+      }
+    } else if (isGhost) {
       m.emissive.setHex(0x1f4e6e);
-      m.emissiveIntensity = 0.45;
-    } else if (state.isHanging && state.hangProgress > 0.45) {
-      m.emissive.setHex(0x7a1216);
-      m.emissiveIntensity = 0.28 + Math.sin(elapsed * 18) * 0.14;
+      m.emissiveIntensity = 0.46;
+    } else if (hangDropped) {
+      const dropPulse = Math.exp(-Math.max(0, state.hangProgress - 0.42) * 5.2);
+      m.emissive.setHex(hangFading ? 0x265d7a : 0x8f1419);
+      m.emissiveIntensity = hangFading ? 0.36 : 0.32 + dropPulse * 0.45;
     } else {
       m.emissive.setHex(0x000000);
       m.emissiveIntensity = 0;
     }
   }
 
-  // Rising Low-Poly Tombstone beside stump when dead!
-  if (isGhost) {
+  // Rising Low-Poly Memorial Tombstone + Flickering Spirit Candle & Orbiting Ghost Wisps!
+  if (isGhost && (!isDyingAnim || dyingT > 0.45)) {
     rig.tombstoneGroup.visible = true;
-    rig.tombstoneGroup.position.y += (0 - rig.tombstoneGroup.position.y) * Math.min(1, dt * 5);
+    rig.tombstoneGroup.position.y += (0 - rig.tombstoneGroup.position.y) * Math.min(1, dt * 4.5);
+    const flicker = 1 + Math.sin(elapsed * 15 + rig.phaseOffset) * 0.14;
+    rig.tombCandleFlame.scale.set(flicker, 1 + Math.cos(elapsed * 19 + rig.phaseOffset) * 0.22, flicker);
+
+    rig.ghostWispsGroup.visible = !isDyingAnim || dyingT > 0.72;
+    rig.ghostWispsGroup.rotation.y = elapsed * 1.45 + rig.phaseOffset;
+    rig.ghostWispsGroup.position.y = 1.25 + Math.sin(t * 2.3) * 0.14;
   } else {
-    rig.tombstoneGroup.position.y = -0.9;
+    rig.tombstoneGroup.position.y = -0.95;
     rig.tombstoneGroup.visible = false;
+    rig.ghostWispsGroup.visible = false;
   }
 
-  // Body Posture: Gallows Hanging > Ghost Float > Night Sleeping > Normal Seated
+  // Body Posture & Leg Articulation:
+  // 4-Stage Trapdoor Gallows > Cause-Specific Death Collapse > Ghost Float > Night Sleeping > Normal Seated
+  let targetBodyX = 0;
+  let targetBodyY = Math.sin(t * 1.9) * 0.025;
+  let targetBodyZ = 0;
+  let targetBodyRotX = 0;
+  let targetBodyRotY = 0;
+  let targetBodyRotZ = 0;
+  let targetLeftLegX = 0;
+  let targetRightLegX = 0;
+  let targetLeftLegZ = 0;
+  let targetRightLegZ = 0;
+
   if (state.isHanging) {
-    const lift = THREE.MathUtils.smoothstep(state.hangProgress, 0.08, 0.58);
-    const swayAmp = state.hangProgress > 0.45 ? 0.11 : 0.04;
-    rig.bodyGroup.position.y = THREE.MathUtils.lerp(0.05, 1.05, lift) + Math.sin(elapsed * 5.2) * 0.025;
-    rig.bodyGroup.rotation.z = Math.sin(elapsed * 4.2) * swayAmp;
-    rig.bodyGroup.rotation.x = 0.12;
+    const p = state.hangProgress;
+    if (p < 0.16) {
+      // Stage 1: Gallows rises under the condemned onto the closed trapdoor deck
+      const rise = THREE.MathUtils.smoothstep(p, 0.0, 0.16);
+      targetBodyY = THREE.MathUtils.lerp(0.05, 1.16, rise);
+      targetBodyRotX = 0.04;
+      targetLeftLegX = Math.sin(elapsed * 10) * 0.12;
+      targetRightLegX = -Math.sin(elapsed * 10) * 0.12;
+    } else if (p < 0.40) {
+      // Stage 2: Tense struggle standing atop the trapdoor before latch releases!
+      const panic = (p - 0.16) / 0.24;
+      targetBodyY = 1.16 + Math.abs(Math.sin(elapsed * 14)) * 0.03;
+      targetBodyX = Math.sin(elapsed * 28) * 0.022 * panic;
+      targetBodyRotZ = Math.sin(elapsed * 11) * 0.055;
+      targetBodyRotX = 0.08;
+      // Frantic kicking legs!
+      targetLeftLegX = Math.sin(elapsed * 17) * 0.34;
+      targetRightLegX = -Math.sin(elapsed * 17) * 0.34;
+    } else if (p < 0.52) {
+      // Stage 3: TRAPDOOR SLAMS OPEN! Sudden drop + taut rope elastic bounce!
+      const dropPhase = (p - 0.40) / 0.12; // 0..1
+      const fall = Math.min(1, dropPhase * 2.1);
+      const bounce =
+        dropPhase > 0.45
+          ? Math.sin((dropPhase - 0.45) * Math.PI * 4.5) * 0.11 * Math.exp(-(dropPhase - 0.45) * 5)
+          : 0;
+      targetBodyY = THREE.MathUtils.lerp(1.16, 0.64, fall * fall) + bounce;
+      targetBodyRotZ = Math.sin(dropPhase * Math.PI * 2.4) * 0.19;
+      targetBodyRotX = 0.15;
+      // Legs snap straight down limp!
+      targetLeftLegX = 0.42;
+      targetRightLegX = 0.38;
+    } else {
+      // Stage 4: Dampened pendulum sway & gentle rope twist as soul ascends
+      const swayT = p - 0.52;
+      const damp = Math.exp(-swayT * 2.5);
+      targetBodyY = 0.64 + Math.sin(elapsed * 4.6) * 0.014 * damp;
+      targetBodyRotZ = Math.sin(elapsed * 4.3) * (0.04 + 0.14 * damp);
+      targetBodyRotY = Math.sin(elapsed * 1.9) * 0.22 * damp;
+      targetBodyRotX = 0.13;
+      targetLeftLegX = 0.42 + Math.sin(elapsed * 4.3 - 0.5) * 0.06 * damp;
+      targetRightLegX = 0.38 + Math.sin(elapsed * 4.3 - 0.4) * 0.06 * damp;
+    }
+    rig.bodyGroup.position.set(targetBodyX, targetBodyY, targetBodyZ);
+    rig.bodyGroup.rotation.set(targetBodyRotX, targetBodyRotY, targetBodyRotZ);
+  } else if (isDyingAnim) {
+    // Cause-specific theatrical death collapse (0..0.62) -> rise into ghost (0.62..1.0)
+    const collapseWeight = dyingT < 0.62 ? Math.sin(Math.min(1, dyingT / 0.32) * (Math.PI / 2)) : 1 - (dyingT - 0.62) / 0.38;
+    const ghostLift = dyingT > 0.58 ? THREE.MathUtils.smoothstep(dyingT, 0.58, 1.0) : 0;
+
+    if (deathCause === 'hunter' || deathCause === 'day' || deathCause === 'avenger') {
+      // Violent gunshot knockback!
+      targetBodyZ = -0.26 * collapseWeight;
+      targetBodyRotX = -0.64 * collapseWeight + ghostLift * 0.08;
+      targetBodyRotY = 0.28 * collapseWeight;
+      targetBodyRotZ = 0.16 * collapseWeight;
+      targetBodyY = ghostLift * 0.26;
+    } else if (deathCause === 'poison') {
+      // Toxic shudder wobble & heavy forward slump!
+      targetBodyX = Math.sin(elapsed * 28) * 0.045 * collapseWeight;
+      targetBodyRotX = 0.44 * collapseWeight + ghostLift * 0.08;
+      targetBodyRotZ = Math.sin(elapsed * 14) * 0.24 * collapseWeight;
+      targetBodyY = -0.06 * collapseWeight + ghostLift * 0.26;
+    } else if (deathCause === 'heartbreak') {
+      // Tragic sideways collapse clutching chest!
+      targetBodyRotZ = 0.52 * collapseWeight;
+      targetBodyRotX = 0.22 * collapseWeight + ghostLift * 0.08;
+      targetBodyY = -0.05 * collapseWeight + ghostLift * 0.26;
+    } else if (deathCause === 'curse') {
+      // Levitating dark violet shudder spin!
+      targetBodyY = 0.32 * collapseWeight + ghostLift * 0.26;
+      targetBodyRotY = Math.sin(elapsed * 18) * 0.65 * collapseWeight;
+      targetBodyRotX = -0.26 * collapseWeight + ghostLift * 0.08;
+    } else {
+      // Werewolf claw slash recoil & slump!
+      targetBodyZ = -0.18 * collapseWeight;
+      targetBodyRotX = -0.48 * collapseWeight + ghostLift * 0.08;
+      targetBodyRotZ = -0.34 * collapseWeight;
+      targetBodyY = ghostLift * 0.26;
+    }
+    rig.bodyGroup.position.x += (targetBodyX - rig.bodyGroup.position.x) * Math.min(1, dt * 14);
+    rig.bodyGroup.position.y += (targetBodyY - rig.bodyGroup.position.y) * Math.min(1, dt * 12);
+    rig.bodyGroup.position.z += (targetBodyZ - rig.bodyGroup.position.z) * Math.min(1, dt * 14);
+    rig.bodyGroup.rotation.x += (targetBodyRotX - rig.bodyGroup.rotation.x) * Math.min(1, dt * 12);
+    rig.bodyGroup.rotation.y += (targetBodyRotY - rig.bodyGroup.rotation.y) * Math.min(1, dt * 12);
+    rig.bodyGroup.rotation.z += (targetBodyRotZ - rig.bodyGroup.rotation.z) * Math.min(1, dt * 12);
   } else if (isGhost) {
-    rig.bodyGroup.position.y = 0.26 + Math.sin(t * 2.1) * 0.08;
-    rig.bodyGroup.rotation.x = 0.08;
+    targetBodyY = 0.26 + Math.sin(t * 2.1) * 0.08;
+    targetBodyRotX = 0.08;
+    rig.bodyGroup.position.x += (0 - rig.bodyGroup.position.x) * Math.min(1, dt * 8);
+    rig.bodyGroup.position.y += (targetBodyY - rig.bodyGroup.position.y) * Math.min(1, dt * 8);
+    rig.bodyGroup.position.z += (0 - rig.bodyGroup.position.z) * Math.min(1, dt * 8);
+    rig.bodyGroup.rotation.x += (targetBodyRotX - rig.bodyGroup.rotation.x) * Math.min(1, dt * 8);
+    rig.bodyGroup.rotation.y += (0 - rig.bodyGroup.rotation.y) * Math.min(1, dt * 8);
     rig.bodyGroup.rotation.z += (0 - rig.bodyGroup.rotation.z) * Math.min(1, dt * 8);
   } else if (state.sleeping) {
-    rig.bodyGroup.position.y = Math.sin(t * 1.1) * 0.014;
-    rig.bodyGroup.rotation.x += (0.12 - rig.bodyGroup.rotation.x) * Math.min(1, dt * 6);
+    targetBodyY = Math.sin(t * 1.1) * 0.014;
+    rig.bodyGroup.position.x += (0 - rig.bodyGroup.position.x) * Math.min(1, dt * 8);
+    rig.bodyGroup.position.y = targetBodyY;
+    rig.bodyGroup.position.z += (0 - rig.bodyGroup.position.z) * Math.min(1, dt * 8);
+    rig.bodyGroup.rotation.x += (0.14 - rig.bodyGroup.rotation.x) * Math.min(1, dt * 6);
+    rig.bodyGroup.rotation.y += (0 - rig.bodyGroup.rotation.y) * Math.min(1, dt * 8);
     rig.bodyGroup.rotation.z += (0 - rig.bodyGroup.rotation.z) * Math.min(1, dt * 8);
   } else {
     const speakLean = state.speaking || state.isOnStand ? 0.09 : 0;
-    rig.bodyGroup.position.y = Math.sin(t * 1.9) * 0.025;
+    rig.bodyGroup.position.x += (0 - rig.bodyGroup.position.x) * Math.min(1, dt * 8);
+    rig.bodyGroup.position.y = targetBodyY;
+    rig.bodyGroup.position.z += (0 - rig.bodyGroup.position.z) * Math.min(1, dt * 8);
     rig.bodyGroup.rotation.x += (speakLean - rig.bodyGroup.rotation.x) * Math.min(1, dt * 8);
+    rig.bodyGroup.rotation.y += (0 - rig.bodyGroup.rotation.y) * Math.min(1, dt * 8);
     rig.bodyGroup.rotation.z += (0 - rig.bodyGroup.rotation.z) * Math.min(1, dt * 8);
   }
 
-  // Head Tracking / Night Sleep Bow / Gallows Limp Tilt
+  rig.leftLegPivot.rotation.x += (targetLeftLegX - rig.leftLegPivot.rotation.x) * Math.min(1, dt * 14);
+  rig.rightLegPivot.rotation.x += (targetRightLegX - rig.rightLegPivot.rotation.x) * Math.min(1, dt * 14);
+  rig.leftLegPivot.rotation.z += (targetLeftLegZ - rig.leftLegPivot.rotation.z) * Math.min(1, dt * 14);
+  rig.rightLegPivot.rotation.z += (targetRightLegZ - rig.rightLegPivot.rotation.z) * Math.min(1, dt * 14);
+
+  // Head Tracking / Night Sleep Bow / Gallows Limp Tilt / Death Recoil
   let targetYaw = THREE.MathUtils.clamp(state.lookYaw, -1.35, 1.35);
   let targetPitch = -THREE.MathUtils.clamp(state.lookPitch, -0.45, 0.45);
   let targetRoll = 0;
 
   if (state.isHanging) {
-    targetYaw = Math.sin(elapsed * 3.1) * 0.18;
-    targetPitch = state.hangProgress > 0.48 ? 0.36 : -0.14;
-    targetRoll = state.hangProgress > 0.48 ? 0.34 : 0;
+    if (!hangDropped) {
+      // Frantically looking left & right on trapdoor!
+      targetYaw = Math.sin(elapsed * 8.5) * 0.42;
+      targetPitch = -0.18;
+      targetRoll = Math.sin(elapsed * 11) * 0.08;
+    } else {
+      targetYaw = Math.sin(elapsed * 2.6) * 0.14;
+      targetPitch = 0.36;
+      targetRoll = 0.38;
+    }
+  } else if (isDyingAnim) {
+    targetYaw = 0;
+    targetPitch = deathCause === 'poison' ? 0.62 : -0.35;
+    targetRoll = deathCause === 'heartbreak' ? 0.35 : -0.28;
   } else if (state.sleeping && state.alive) {
     targetYaw = 0;
-    targetPitch = 0.46; // Bowed head sleeping discipline!
+    targetPitch = 0.48; // Bowed head sleeping discipline!
   } else {
     if (state.emote === 'nod') targetPitch -= Math.sin(elapsed * 11) * 0.26;
     if (state.emote === 'shake') targetYaw += Math.sin(elapsed * 12) * 0.34;
@@ -847,46 +1141,44 @@ export function animateAvatarRig(
   rig.headPivot.rotation.x += (targetPitch - rig.headPivot.rotation.x) * Math.min(1, dt * 9);
   rig.headPivot.rotation.z += (targetRoll - rig.headPivot.rotation.z) * Math.min(1, dt * 8);
 
-  // Eyes: Dead X-Eyes vs Tightly Closed Sleeping Eyelids vs Natural Blink!
-  const showDeadX = isGhost || (state.isHanging && state.hangProgress > 0.45);
+  // Eyes: Dead X-Eyes vs Crisp Closed Sleeping Eyelids vs Natural Blink!
+  const showDeadX = isGhost || hangDropped;
+  const showSleepLids = !showDeadX && state.sleeping;
   rig.deadEyesGroup.visible = showDeadX;
-  rig.leftEye.visible = !showDeadX;
-  rig.rightEye.visible = !showDeadX;
+  rig.sleepLidsGroup.visible = showSleepLids;
+  rig.leftEye.visible = !showDeadX && !showSleepLids;
+  rig.rightEye.visible = !showDeadX && !showSleepLids;
 
-  if (!showDeadX) {
-    if (state.sleeping) {
-      rig.leftEye.scale.y += (0.07 - rig.leftEye.scale.y) * Math.min(1, dt * 14);
-      rig.rightEye.scale.y += (0.07 - rig.rightEye.scale.y) * Math.min(1, dt * 14);
-    } else {
-      rig.blinkTimer -= dt;
-      if (rig.blinkTimer <= 0) rig.blinkTimer = 2.2 + Math.random() * 3.5;
-      const blinkScale = rig.blinkTimer < 0.12 ? 0.12 : 1;
-      rig.leftEye.scale.y += (blinkScale - rig.leftEye.scale.y) * Math.min(1, dt * 20);
-      rig.rightEye.scale.y += (blinkScale - rig.rightEye.scale.y) * Math.min(1, dt * 20);
-    }
+  if (!showDeadX && !showSleepLids) {
+    rig.blinkTimer -= dt;
+    if (rig.blinkTimer <= 0) rig.blinkTimer = 2.2 + Math.random() * 3.5;
+    const blinkScale = rig.blinkTimer < 0.12 ? 0.12 : 1;
+    rig.leftEye.scale.y += (blinkScale - rig.leftEye.scale.y) * Math.min(1, dt * 20);
+    rig.rightEye.scale.y += (blinkScale - rig.rightEye.scale.y) * Math.min(1, dt * 20);
   }
 
-  // Eyebrows react to pointing / suspicious / gasp / sleeping
+  // Eyebrows react to pointing / suspicious / gasp / sleeping / hanging
   const browTilt = state.sleeping
-    ? -0.06
+    ? -0.08
     : state.pointingTargetPos || state.emote === 'suspicious'
       ? 0.24
-      : state.emote === 'gasp' || state.isHanging
-        ? -0.22
+      : state.emote === 'gasp' || state.isHanging || isDyingAnim
+        ? -0.26
         : 0;
   rig.leftBrow.rotation.z += (-browTilt - rig.leftBrow.rotation.z) * Math.min(1, dt * 10);
   rig.rightBrow.rotation.z += (browTilt - rig.rightBrow.rotation.z) * Math.min(1, dt * 10);
 
   // Mouth Animation
-  const mouthOpen = state.isHanging
-    ? 2.4
-    : state.sleeping
-      ? 0.45
-      : state.speaking
-        ? 0.9 + Math.abs(Math.sin(elapsed * 18 + rig.phaseOffset)) * (1.8 + state.speechLevel * 2.2)
-        : state.emote === 'gasp' || state.emote === 'laugh'
-          ? 2.2
-          : 0.7;
+  const mouthOpen =
+    state.isHanging || isDyingAnim
+      ? 2.5
+      : state.sleeping
+        ? 0.42
+        : state.speaking
+          ? 0.9 + Math.abs(Math.sin(elapsed * 18 + rig.phaseOffset)) * (1.8 + state.speechLevel * 2.2)
+          : state.emote === 'gasp' || state.emote === 'laugh'
+            ? 2.2
+            : 0.7;
   rig.mouthMesh.scale.y += (mouthOpen - rig.mouthMesh.scale.y) * Math.min(1, dt * 18);
 
   // 3D Verdict Token above voter's hand
@@ -897,7 +1189,7 @@ export function animateAvatarRig(
     rig.verdictBadgeGroup.rotation.y = elapsed * 2.2;
   }
 
-  // Arms: Hanging Limp > Sleeping Hands on Lap > Verdict > Pointing > Emotes > Rest
+  // Arms: Hanging > Dying Collapse > Sleeping > Verdict > Pointing > Emotes > Rest
   let rRotX = -0.62;
   let rRotY = 0;
   let rRotZ = -0.18;
@@ -905,11 +1197,37 @@ export function animateAvatarRig(
   let lRotZ = 0.18;
 
   if (state.isHanging) {
-    const limp = state.hangProgress > 0.48;
-    rRotX = limp ? 0.12 : -2.1;
-    rRotZ = limp ? -0.12 : -0.35;
-    lRotX = limp ? 0.12 : -2.1;
-    lRotZ = limp ? 0.12 : 0.35;
+    if (!hangDropped) {
+      // Thrashing / clutching at rope on trapdoor!
+      rRotX = -2.18 + Math.sin(elapsed * 15) * 0.25;
+      rRotZ = -0.32 + Math.cos(elapsed * 13) * 0.18;
+      lRotX = -2.18 - Math.sin(elapsed * 15) * 0.25;
+      lRotZ = 0.32 - Math.cos(elapsed * 13) * 0.18;
+    } else {
+      // Limp hanging arms
+      rRotX = 0.12;
+      rRotZ = -0.1;
+      lRotX = 0.12;
+      lRotZ = 0.1;
+    }
+  } else if (isDyingAnim) {
+    if (deathCause === 'heartbreak') {
+      rRotX = -1.45;
+      rRotZ = 0.42;
+      lRotX = -1.45;
+      lRotZ = -0.42;
+    } else if (deathCause === 'poison') {
+      rRotX = -1.7;
+      rRotZ = 0.3;
+      lRotX = -1.35;
+      lRotZ = -0.25;
+    } else {
+      // Arms flung outward on lethal impact
+      rRotX = -1.65;
+      rRotZ = -0.78;
+      lRotX = -1.65;
+      lRotZ = 0.78;
+    }
   } else if (state.alive && state.sleeping) {
     rRotX = -0.46;
     rRotZ = -0.05;
